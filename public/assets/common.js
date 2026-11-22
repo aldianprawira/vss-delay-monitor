@@ -559,6 +559,10 @@ function lineConfig(labels, datasets, extra = {}, gapMs) {
               const withSeconds = pts.some((p) => p.x % 60000 !== 0);
               return fmtFull(items[0].parsed.x, withSeconds);
             },
+            footer: (items) => {
+              const total = items.reduce((s, it) => s + (it.parsed.y ?? 0), 0);
+              return items.length > 1 ? `Total: ${total.toLocaleString()}` : "";
+            },
           },
         },
       },

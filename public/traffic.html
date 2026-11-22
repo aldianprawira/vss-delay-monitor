@@ -26,7 +26,7 @@
       </div>
 
       <div class="card">
-        <h3>Cumulative total since server start</h3>
+        <h3 id="tableTitle">Total per action</h3>
         <div class="table-wrap">
           <table>
             <thead>
@@ -37,6 +37,7 @@
               </tr>
             </thead>
             <tbody id="live"></tbody>
+            <tfoot id="liveTotal"></tfoot>
           </table>
         </div>
       </div>
@@ -67,8 +68,7 @@
             api(`/api/traffic/history?${qs}`),
           ]);
 
-          const grand = Object.values(live).reduce((s, v) => s + v, 0);
-          const prevMin = Math.floor(Date.now() / 60000) * 60000 - 60000;
+          const grand = Object.values(live).reduce((s, v) => s + v, 0);          const prevMin = Math.floor(Date.now() / 60000) * 60000 - 60000;
           const prevRows = history.filter(
             (h) => new Date(h.bucket).getTime() === prevMin,
           );
@@ -98,6 +98,16 @@
             ...new Set(history.map((h) => new Date(h.bucket).getTime())),
           ].sort((a, b) => a - b);
           const actions = [...new Set(history.map((h) => h.action))].sort();
+
+          // Preserve hidden-state of each dataset across updates.
+          const existingChart = charts["chart"];
+          const hiddenByLabel = {};
+          if (existingChart) {
+            existingChart.data.datasets.forEach((ds, i) => {
+              hiddenByLabel[ds.label] = !existingChart.isDatasetVisible(i);
+            });
+          }
+
           const datasets = actions.map((a) => {
             const m = {};
             history
@@ -113,18 +123,51 @@
           });
           upsertChart("chart", lineConfig(buckets, datasets));
 
+          // Re-apply hidden state after upsert.
+          const updatedChart = charts["chart"];
+          updatedChart.data.datasets.forEach((ds, i) => {
+            if (hiddenByLabel[ds.label]) {
+              updatedChart.setDatasetVisibility(i, false);
+            }
+          });
+          updatedChart.update("none");
+
+          // Aggregate counts from history (follows time filter).
+          // All known actions are shown even if count = 0.
+          const allActions = [...new Set([
+            ...Object.keys(live),
+            ...history.map((h) => h.action),
+          ])].sort();
+          const countByAction = {};
+          history.forEach((h) => {
+            countByAction[h.action] = (countByAction[h.action] || 0) + Number(h.count);
+          });
+          const filteredGrand = allActions.reduce((s, a) => s + (countByAction[a] || 0), 0);
+
+          // Update table title to reflect the selected range.
+          $("#tableTitle").textContent = "Total per action (selected range)";
+
           $("#live").innerHTML =
-            Object.entries(live)
-              .sort((a, b) => b[1] - a[1])
-              .map(
-                ([action, count]) => `<tr>
-            <td>${badge({ key: action, tone: actionStyle(action).tone })}</td>
-            <td>${count.toLocaleString()}</td>
-            <td>${pct(count, grand)}%</td>
-          </tr>`,
-              )
+            allActions
+              .sort((a, b) => (countByAction[b] || 0) - (countByAction[a] || 0))
+              .map((action) => {
+                const count = countByAction[action] || 0;
+                return `<tr>
+                  <td>${badge({ key: action, tone: actionStyle(action).tone })}</td>
+                  <td>${count.toLocaleString()}</td>
+                  <td>${pct(count, filteredGrand)}%</td>
+                </tr>`;
+              })
               .join("") ||
             `<tr><td class="empty" colspan="3">No traffic recorded yet. Waiting for incoming messages from the upstream WebSocket.</td></tr>`;
+
+          $("#liveTotal").innerHTML = allActions.length
+            ? `<tr style="font-weight:600;border-top:2px solid var(--border);">
+                <td>Total</td>
+                <td>${filteredGrand.toLocaleString()}</td>
+                <td>100%</td>
+              </tr>`
+            : "";
         }, 10000);
       });
     </script>
