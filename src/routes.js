@@ -237,6 +237,37 @@ router.get("/api/traffic/live", (req, res) => {
 });
 
 router.get(
+  "/api/traffic/last-idle",
+  asyncHandler(async (req, res) => {
+    const { rows } = await apiPool.query(`
+      WITH prev_min AS (
+        SELECT date_trunc('minute', NOW()) - interval '1 minute' AS m
+      ),
+      buckets AS (
+        SELECT DISTINCT bucket_start AS b
+        FROM action_traffic_history
+        WHERE bucket_start <= (SELECT m FROM prev_min)
+      ),
+      gaps AS (
+        SELECT b, LEAD(b) OVER (ORDER BY b) AS next_b
+        FROM buckets
+      ),
+      idle_candidates AS (
+        SELECT next_b - interval '1 minute' AS idle_at
+        FROM gaps
+        WHERE next_b IS NOT NULL AND next_b - b > interval '1 minute'
+        UNION ALL
+        SELECT (SELECT m FROM prev_min) AS idle_at
+        WHERE NOT EXISTS (SELECT 1 FROM buckets)
+           OR (SELECT MAX(b) FROM buckets) < (SELECT m FROM prev_min)
+      )
+      SELECT MAX(idle_at) AS last_idle_at FROM idle_candidates
+    `);
+    res.json({ lastIdleAt: rows[0]?.last_idle_at || null });
+  }),
+);
+
+router.get(
   "/api/traffic/history",
   asyncHandler(async (req, res) => {
     const { from, to } = getTimeWindow(req);

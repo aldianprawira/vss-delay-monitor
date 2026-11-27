@@ -1,3 +1,5 @@
+const fs = require("fs");
+const path = require("path");
 const WebSocket = require("ws");
 const dayjs = require("dayjs");
 const utc = require("dayjs/plugin/utc");
@@ -36,8 +38,49 @@ const {
 const proxyDispatcher = PROXY_URL ? new ProxyAgent(PROXY_URL) : undefined;
 const proxyWsAgent = PROXY_URL ? new HttpsProxyAgent(PROXY_URL) : undefined;
 
+const LOGIN_COOLDOWN_MS = 5 * 60 * 1000;
+const CLEAR_AUTH_AFTER_FAILURES = 5;
+const AUTH_CACHE_PATH = path.join(__dirname, "../.auth-cache.json");
+
 let cachedAuth = null;
+let lastLoginAt = 0;
 let consecutiveFailures = 0;
+
+function loadAuthCache() {
+  try {
+    if (!fs.existsSync(AUTH_CACHE_PATH)) return;
+    const raw = JSON.parse(fs.readFileSync(AUTH_CACHE_PATH, "utf8"));
+    if (typeof raw?.lastLoginAt === "number") {
+      lastLoginAt = raw.lastLoginAt;
+    }
+    if (raw?.token && raw?.pid) {
+      cachedAuth = { token: raw.token, pid: raw.pid };
+      console.log("🔑 Loaded cached WebSocket auth credentials from disk.");
+    }
+  } catch (err) {
+    console.warn("⚠️ Failed to read auth cache:", err.message);
+  }
+}
+
+function saveAuthCache() {
+  try {
+    const payload = {
+      token: cachedAuth?.token || null,
+      pid: cachedAuth?.pid || null,
+      lastLoginAt,
+    };
+    fs.writeFileSync(AUTH_CACHE_PATH, JSON.stringify(payload, null, 2), "utf8");
+  } catch (err) {
+    console.warn("⚠️ Failed to write auth cache:", err.message);
+  }
+}
+
+function clearAuthCache() {
+  cachedAuth = null;
+  saveAuthCache();
+}
+
+loadAuthCache();
 
 async function login() {
   const httpFetch = PROXY_URL ? proxyFetch : fetch;
@@ -75,18 +118,26 @@ async function login() {
 }
 
 async function getAuthCredentials() {
-  if (!cachedAuth) {
-    cachedAuth = await login();
+  if (cachedAuth) return cachedAuth;
+
+  const elapsed = Date.now() - lastLoginAt;
+  if (elapsed < LOGIN_COOLDOWN_MS) {
+    const err = new Error("login cooldown active");
+    err.cooldownMs = LOGIN_COOLDOWN_MS - elapsed;
+    throw err;
   }
+
+  lastLoginAt = Date.now();
+  saveAuthCache();
+  cachedAuth = await login();
+  saveAuthCache();
   return cachedAuth;
 }
 
 function getReconnectDelayMs() {
-  const base = Math.min(
-    3000 * 2 ** Math.max(consecutiveFailures - 1, 0),
-    120000,
-  );
-  // Apply +/-20% jitter to avoid synchronized reconnect storms after upstream outages.
+  // Reconnect immediately after a previously healthy connection drops; use fast backoff for subsequent WS retries.
+  if (consecutiveFailures === 0) return 0;
+  const base = Math.min(5000 * 2 ** (consecutiveFailures - 1), 60000);
   return Math.round(base * (0.8 + Math.random() * 0.4));
 }
 
@@ -152,7 +203,7 @@ function handleMessage(raw, ws, connectionState) {
           "⚠️ WebSocket authentication rejected; clearing token and re-authenticating.",
         );
         ingest.lastError = `auth rejected: ${msg.status}`;
-        cachedAuth = null;
+        clearAuthCache();
         // Upstream auth responses may use non-standard status strings even when telemetry still flows.
         setTimeout(() => {
           if (!connectionState.gotData) ws.terminate();
@@ -181,10 +232,18 @@ async function connectWebSocket() {
   try {
     auth = await getAuthCredentials();
   } catch (err) {
-    consecutiveFailures++;
     ingest.wsState = "disconnected";
+    if (err.cooldownMs) {
+      ingest.lastError = `login cooldown (${Math.ceil(err.cooldownMs / 1000)}s remaining)`;
+      console.log(
+        `⏳ Login cooldown active. Waiting ${Math.ceil(err.cooldownMs / 1000)}s before re-authenticating...`,
+      );
+      setTimeout(startIngestor, err.cooldownMs);
+      return;
+    }
+    consecutiveFailures++;
     ingest.lastError = `login failed: ${err.message}`;
-    const delay = getReconnectDelayMs();
+    const delay = LOGIN_COOLDOWN_MS;
     console.error(
       `❌ Login failed: ${err.message}. Retrying in ${Math.round(delay / 1000)}s...`,
     );
@@ -274,13 +333,15 @@ async function connectWebSocket() {
       consecutiveFailures = 0;
     } else {
       consecutiveFailures++;
-      // Force re-login after two consecutive failed handshakes in case the cached token expired silently.
-      if (consecutiveFailures >= 2) cachedAuth = null;
+      // Force re-login after repeated failed handshakes in case the cached token expired silently.
+      if (consecutiveFailures >= CLEAR_AUTH_AFTER_FAILURES) clearAuthCache();
     }
 
     const delay = getReconnectDelayMs();
     console.log(
-      `⚠️ WebSocket disconnected (code ${code}), reconnecting in ${Math.round(delay / 1000)}s...`,
+      delay === 0
+        ? `⚠️ WebSocket disconnected (code ${code}), reconnecting immediately...`
+        : `⚠️ WebSocket disconnected (code ${code}), reconnecting in ${Math.round(delay / 1000)}s...`,
     );
     setTimeout(startIngestor, delay);
   });

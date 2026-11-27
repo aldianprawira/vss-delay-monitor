@@ -63,9 +63,10 @@
 
         refresh = poll(async () => {
           const qs = picker.toQueryString();
-          const [live, history] = await Promise.all([
+          const [live, history, lastIdle] = await Promise.all([
             api("/api/traffic/live"),
             api(`/api/traffic/history?${qs}`),
+            api("/api/traffic/last-idle"),
           ]);
 
           const grand = Object.values(live).reduce((s, v) => s + v, 0);          const prevMin = Math.floor(Date.now() / 60000) * 60000 - 60000;
@@ -73,6 +74,14 @@
             (h) => new Date(h.bucket).getTime() === prevMin,
           );
           const prevTotal = prevRows.reduce((s, r) => s + Number(r.count), 0);
+
+          const lastIdleMs = lastIdle?.lastIdleAt
+            ? new Date(lastIdle.lastIdleAt).getTime()
+            : null;
+          const lastIdleText = lastIdleMs ? fmtFull(lastIdleMs, false) : "None";
+          const lastIdleHint = lastIdleMs
+            ? formatStaleness(Math.max(0, Date.now() - lastIdleMs))
+            : "no zero-traffic minute recorded";
 
           $("#kpis").innerHTML =
             kpi(
@@ -88,10 +97,10 @@
               prevTotal > 0 ? "ok" : "warn",
             ) +
             kpi(
-              "Active actions",
-              Object.keys(live).length.toLocaleString(),
-              "distinct WebSocket action codes",
-              "primary",
+              "Last zero-traffic",
+              lastIdleText,
+              lastIdleHint,
+              lastIdleMs ? "warn" : "ok",
             );
 
           const buckets = [
