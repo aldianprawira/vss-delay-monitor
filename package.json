@@ -17,6 +17,7 @@
     "dotenv": "^18.0.0",
     "express": "^5.2.1",
     "https-proxy-agent": "^7.0.6",
+    "mqtt": "^5.18.0",
     "nodemailer": "^10.6.0",
     "pg": "^8.23.0",
     "undici": "^6.29.1",

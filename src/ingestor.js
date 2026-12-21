@@ -18,15 +18,19 @@ const {
   LOGIN_LANG,
   LOGIN_CLIENT,
   LOGIN_TIMEOUT_MS,
+  TOKEN_TTL_MS,
+  TOKEN_REFRESH_MARGIN_MS,
   WS_SOURCE_URL,
   WS_HANDSHAKE_TIMEOUT_MS,
   WS_PING_INTERVAL_MS,
+  WS_APP_HEARTBEAT_INTERVAL_MS,
   WS_ACTIVITY_TIMEOUT_MS,
   WS_DATA_SILENCE_RECONNECT_MS,
   AUTH_REJECT_GRACE_MS,
   DEVICE_TZ,
   ACTION_AUTH,
   ACTION_DEVICE_DATA,
+  ACTION_HEARTBEAT,
 } = require("./config");
 const {
   stats,
@@ -44,7 +48,19 @@ const AUTH_CACHE_PATH = path.join(__dirname, "../.auth-cache.json");
 
 let cachedAuth = null;
 let lastLoginAt = 0;
+let lastLoginAttemptAt = 0;
 let consecutiveFailures = 0;
+let loginInFlight = null;
+
+function isTokenExpiringSoon() {
+  if (!cachedAuth || !lastLoginAt) return true;
+  return Date.now() - lastLoginAt >= Math.max(TOKEN_TTL_MS - TOKEN_REFRESH_MARGIN_MS, 0);
+}
+
+function isTokenHardExpired() {
+  if (!cachedAuth || !lastLoginAt) return true;
+  return Date.now() - lastLoginAt >= TOKEN_TTL_MS;
+}
 
 function loadAuthCache() {
   try {
@@ -118,20 +134,32 @@ async function login() {
 }
 
 async function getAuthCredentials() {
-  if (cachedAuth) return cachedAuth;
+  if (cachedAuth && !isTokenExpiringSoon()) return cachedAuth;
+  if (loginInFlight) return loginInFlight;
 
-  const elapsed = Date.now() - lastLoginAt;
-  if (elapsed < LOGIN_COOLDOWN_MS) {
+  const elapsedSinceAttempt = Date.now() - lastLoginAttemptAt;
+  if (elapsedSinceAttempt < LOGIN_COOLDOWN_MS) {
+    if (cachedAuth && !isTokenHardExpired()) {
+      return cachedAuth;
+    }
     const err = new Error("login cooldown active");
-    err.cooldownMs = LOGIN_COOLDOWN_MS - elapsed;
+    err.cooldownMs = LOGIN_COOLDOWN_MS - elapsedSinceAttempt;
     throw err;
   }
 
-  lastLoginAt = Date.now();
-  saveAuthCache();
-  cachedAuth = await login();
-  saveAuthCache();
-  return cachedAuth;
+  lastLoginAttemptAt = Date.now();
+  loginInFlight = login()
+    .then((auth) => {
+      cachedAuth = auth;
+      lastLoginAt = Date.now();
+      saveAuthCache();
+      return cachedAuth;
+    })
+    .finally(() => {
+      loginInFlight = null;
+    });
+
+  return loginInFlight;
 }
 
 function getReconnectDelayMs() {
@@ -258,6 +286,7 @@ async function connectWebSocket() {
   const connectionState = { gotData: false, authOk: false };
   let lastActivityAt = Date.now();
   let heartbeatTimer = null;
+  let appHeartbeatTimer = null;
 
   ws.on("open", () => {
     console.log("✅ Connected to WebSocket, sending authentication...");
@@ -275,6 +304,30 @@ async function connectWebSocket() {
         },
       }),
     );
+
+    appHeartbeatTimer = setInterval(async () => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      let activeAuth = cachedAuth || auth;
+      if (isTokenExpiringSoon()) {
+        try {
+          activeAuth = await getAuthCredentials();
+        } catch (err) {
+          console.warn("⚠️ Proactive token refresh failed:", err.message);
+        }
+      }
+      if (ws.readyState !== WebSocket.OPEN) return;
+      try {
+        ws.send(
+          JSON.stringify({
+            action: ACTION_HEARTBEAT,
+            payload: {
+              username: LOGIN_USERNAME,
+              token: activeAuth.token,
+            },
+          }),
+        );
+      } catch (_) {}
+    }, WS_APP_HEARTBEAT_INTERVAL_MS);
 
     heartbeatTimer = setInterval(() => {
       const now = Date.now();
@@ -325,6 +378,7 @@ async function connectWebSocket() {
 
   ws.on("close", (code) => {
     if (heartbeatTimer) clearInterval(heartbeatTimer);
+    if (appHeartbeatTimer) clearInterval(appHeartbeatTimer);
     ingest.wsState = "disconnected";
     ingest.lastCloseAt = Date.now();
     ingest.reconnects++;
