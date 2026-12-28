@@ -2,6 +2,12 @@
 
 Dokumen ini menjelaskan arsitektur, alur data, skema database, mekanisme perhitungan **downtime (Rule Transjakarta)**, deteksi outage, scheduler, serta daftar **edge case** pada aplikasi `delay-monitor` (VSS Monitoring).
 
+### Topologi Production (2 VM RHEL)
+| Role | IP Address | Keterangan |
+|---|---|---|
+| **VM App** | `10.49.192.13` (`xpjdighbbapp01`) | Service `delay-monitor.service` (`systemd`, `User=delaymon`, `/usr/bin/node server.js`). Path: `/opt/delay-monitor/app`. Env: `/etc/delay-monitor.env`. |
+| **VM DB** | `10.49.102.14` (`xpjdighbbdb01`) | PostgreSQL 16.15 (`postgresql-16.service`). DB: `delaymon` (owner: `delaymon`). Data dir: `/var/lib/pgsql/16/data`. |
+
 ---
 
 ## 1. Gambaran Umum Arsitektur

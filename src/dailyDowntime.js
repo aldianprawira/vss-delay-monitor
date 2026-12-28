@@ -16,8 +16,10 @@ const { createLogger } = require("./logger");
 const log = createLogger("daily-dt");
 
 const TJ_INTERVAL_SEC = 5;
+const BACKFILL_MAX_DAYS = 7;
 const downtimeCache = new Map();
 const inFlightByDate = new Map();
+const emptyFinalizedDates = new Set();
 let tablesReady = false;
 
 async function ensureDailyDowntimeTable() {
@@ -801,14 +803,30 @@ async function runScheduledDowntimeSnapshot() {
   let currentDate = null;
   try {
     const nowWib = dayjs().tz(DEVICE_TZ);
-    const lookbackDays = Math.max(1, HISTORY_RETENTION_DAYS - 1);
-    const oldest = nowWib.subtract(lookbackDays, "day").startOf("day");
+    const lookbackDays = Math.min(
+      BACKFILL_MAX_DAYS,
+      Math.max(1, HISTORY_RETENTION_DAYS - 1),
+    );
+    let oldest = nowWib.subtract(lookbackDays, "day").startOf("day");
     const yesterday = nowWib.subtract(1, "day").startOf("day");
+
+    // Never backfill earlier than the first saved snapshot (avoids re-scanning pre-migration days).
+    const minRes = await apiPool.query(
+      "SELECT MIN(summary_date)::text AS min_date FROM daily_downtime_snapshots",
+    );
+    const minSavedDate = minRes.rows[0]?.min_date || null;
+    if (minSavedDate) {
+      const minSavedDay = dayjs.tz(`${minSavedDate} 00:00:00`, DEVICE_TZ);
+      if (minSavedDay.isAfter(oldest)) {
+        oldest = minSavedDay;
+      }
+    }
 
     // Backfill missing finalized days chronologically so device_downtime_daily_tail stays stitched.
     for (let d = oldest; !d.isAfter(yesterday); d = d.add(1, "day")) {
       const dateStr = d.format("YYYY-MM-DD");
       currentDate = dateStr;
+      if (emptyFinalizedDates.has(dateStr)) continue;
       const existing = await apiPool.query(
         "SELECT 1 FROM daily_downtime_snapshots WHERE summary_date = $1",
         [dateStr],
@@ -820,6 +838,9 @@ async function runScheduledDowntimeSnapshot() {
       });
       const durationMs = Date.now() - t0;
       const tot = snap?.totals || {};
+      if ((tot.devices || 0) === 0) {
+        emptyFinalizedDates.add(dateStr);
+      }
       log.info(
         `Snapshot ${dateStr} generated in ${durationMs}ms (devices=${tot.devices || 0}, noData=${tot.noDataDevices || 0}, incidents=${tot.totalIncidents || 0}, downtimeSec=${tot.totalDowntimeSec || 0}).`,
       );

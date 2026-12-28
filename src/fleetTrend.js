@@ -116,7 +116,12 @@ async function getFleetTrend(rangeKey = "24h") {
   }
 }
 
-function startFleetTrendCollector() {
+async function startFleetTrendCollector() {
+  try {
+    await ensureFleetTrendTable();
+  } catch (err) {
+    log.error("Failed to initialize fleet trend table:", err.message);
+  }
   captureFleetSnapshot();
   pruneFleetSnapshots();
   setInterval(captureFleetSnapshot, SNAPSHOT_INTERVAL_MS);
