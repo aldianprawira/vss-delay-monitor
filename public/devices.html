@@ -11,6 +11,26 @@
       src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"
     ></script>
     <script src="/assets/common.js"></script>
+    <style>
+      .btn-ghost {
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--muted);
+        border-radius: var(--radius-md);
+        padding: 7px 12px;
+        font-size: 0.82rem;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .btn-ghost:hover:not(:disabled) {
+        color: var(--text);
+        border-color: var(--border-strong);
+      }
+      .btn-ghost:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+    </style>
   </head>
   <body
     data-page="devices"
@@ -26,14 +46,27 @@
           placeholder="Search by name or ID…"
           style="min-width: 240px"
         />
-        <label for="fDelay" class="sr-only">Filter by delay category</label>
-        <select id="fDelay">
-          <option value="">All delay categories</option>
+        <label for="fIgnition" class="sr-only">Filter by ignition</label>
+        <select id="fIgnition">
+          <option value="">All ignition</option>
+          <option value="ON">ON</option>
+          <option value="OFF">OFF</option>
+          <option value="UNKNOWN">Unknown</option>
         </select>
-        <label for="fStale" class="sr-only">Filter by staleness status</label>
+        <label for="fLocation" class="sr-only">Filter by location</label>
+        <select id="fLocation">
+          <option value="">All location</option>
+          <option value="VALID">VALID</option>
+          <option value="INVALID">INVALID</option>
+          <option value="UNKNOWN">Unknown</option>
+        </select>
+        <label for="fStale" class="sr-only">Filter by last seen range</label>
         <select id="fStale">
-          <option value="">All statuses</option>
+          <option value="">All last seen</option>
         </select>
+        <button id="clearFilters" type="button" class="btn-ghost" disabled>
+          Clear
+        </button>
         <button id="export" type="button" class="btn-primary" disabled>
           Export Excel
         </button>
@@ -52,8 +85,11 @@
                 <th scope="col" class="sortable" data-sort="device_id">
                   Device ID <span class="si"></span>
                 </th>
-                <th scope="col" class="sortable" data-sort="delay_ms">
-                  Delay <span class="si"></span>
+                <th scope="col" class="sortable" data-sort="ignition">
+                  Ignition <span class="si"></span>
+                </th>
+                <th scope="col" class="sortable" data-sort="has_location">
+                  Location <span class="si"></span>
                 </th>
                 <th scope="col" class="sortable" data-sort="last_received">
                   Last Seen <span class="si"></span>
@@ -88,17 +124,58 @@
         const state = {
           all: [],
           q: "",
-          delay: "",
+          ignition: "",
+          location: "",
           stale: "",
-          sort: "delay_ms",
-          dir: "desc",
+          sort: "last_received",
+          dir: "asc",
           page: 0,
           pageSize: 50,
         };
 
+        const formatIgnition = (v) =>
+          v === 1 || v === "1" ? "ON" : v === 0 || v === "0" ? "OFF" : "UNKNOWN";
+
+        const renderIgnition = (v) => {
+          const label = formatIgnition(v);
+          if (label === "ON") return badge({ key: "ON", tone: "ok" });
+          if (label === "OFF") return badge({ key: "OFF", tone: "err" });
+          return "-";
+        };
+
+        const formatLocation = (v) =>
+          v === 1 || v === "1"
+            ? "VALID"
+            : v === 0 || v === "0"
+              ? "INVALID"
+              : "UNKNOWN";
+
+        const renderLocation = (v) => {
+          const label = formatLocation(v);
+          if (label === "VALID") return badge({ key: "VALID", tone: "ok" });
+          if (label === "INVALID") return badge({ key: "INVALID", tone: "warn" });
+          return "-";
+        };
+
+        function syncUrl() {
+          const params = new URLSearchParams();
+          if (state.q.trim()) params.set("q", state.q.trim());
+          if (state.ignition) params.set("ignition", state.ignition);
+          if (state.location) params.set("location", state.location);
+          if (state.stale) params.set("stale", state.stale);
+          const qs = params.toString();
+          const nextUrl = qs ? `${location.pathname}?${qs}` : location.pathname;
+          history.replaceState(null, "", nextUrl);
+
+          const hasAnyFilter = Boolean(
+            state.q.trim() || state.ignition || state.location || state.stale,
+          );
+          $("#clearFilters").disabled = !hasAnyFilter;
+        }
+
         const table = createTableController({
           state,
-          colSpan: 6,
+          colSpan: 7,
           emptyMessage:
             "No devices match the current search or filter criteria. Clear filters to view all devices.",
           prepareItems(s) {
@@ -110,7 +187,6 @@
                 return {
                   ...d,
                   age,
-                  delayCat: getCategory(d.delay_ms),
                   staleCat: getStalenessCategory(age),
                 };
               })
@@ -119,12 +195,16 @@
                   (!q ||
                     (d.device_name || "").toLowerCase().includes(q) ||
                     String(d.device_id).toLowerCase().includes(q)) &&
-                  (!s.delay || d.delayCat.key === s.delay) &&
+                  (!s.ignition || formatIgnition(d.ignition) === s.ignition) &&
+                  (!s.location || formatLocation(d.has_location) === s.location) &&
                   (!s.stale || d.staleCat.key === s.stale),
               );
           },
           getSortValue(d, col) {
-            if (col === "delay_ms") return Number(d[col]);
+            if (col === "ignition" || col === "has_location") {
+              const v = d[col];
+              return v === null || v === undefined ? -1 : Number(v);
+            }
             if (col === "last_received" || col === "last_dtu") {
               return new Date(d[col]).getTime();
             }
@@ -134,9 +214,10 @@
             return `<tr>
               <td>${esc(d.device_name || "-")}</td>
               <td class="mono">${esc(d.device_id)}</td>
-              <td>${formatDelay(d.delay_ms)} ${badge(d.delayCat)}</td>
+              <td>${renderIgnition(d.ignition)}</td>
+              <td>${renderLocation(d.has_location)}</td>
               <td>${formatStaleness(d.age)} ${badge(d.staleCat)}</td>
-              <td>${new Date(d.last_dtu).toLocaleString()}</td>
+              <td class="mono">${new Date(d.last_dtu).toLocaleString()}</td>
               <td><a class="btn-primary" href="${detailHref(d.device_id, d.device_name)}">Details</a></td>
             </tr>`;
           },
@@ -158,11 +239,14 @@
           if (state.q.trim()) {
             parts.push(`search-${sanitizeFilenameToken(state.q.trim())}`);
           }
+          if (state.ignition) {
+            parts.push(`ignition-${sanitizeFilenameToken(state.ignition)}`);
+          }
+          if (state.location) {
+            parts.push(`location-${sanitizeFilenameToken(state.location)}`);
+          }
           parts.push(
-            `delay-${state.delay ? sanitizeFilenameToken(state.delay) : "all"}`,
-          );
-          parts.push(
-            `status-${state.stale ? sanitizeFilenameToken(state.stale) : "all"}`,
+            `lastseen-${state.stale ? sanitizeFilenameToken(state.stale) : "all"}`,
           );
           const timestamp = formatDateTime(Date.now())
             .replace(" ", "_")
@@ -176,23 +260,31 @@
             rows: table.getFilteredAndSorted().map((d) => ({
               Device: d.device_name || "-",
               "Device ID": String(d.device_id),
-              Delay: `${formatDelay(d.delay_ms)} (${d.delayCat.key})`,
+              Ignition:
+                formatIgnition(d.ignition) === "UNKNOWN"
+                  ? "-"
+                  : formatIgnition(d.ignition),
+              Location:
+                formatLocation(d.has_location) === "UNKNOWN"
+                  ? "-"
+                  : formatLocation(d.has_location),
               "Last Seen": `${formatStaleness(d.age)} (${d.staleCat.key})`,
               "Last DTU": new Date(d.last_dtu).toLocaleString(),
             })),
-            headers: ["Device", "Device ID", "Delay", "Last Seen", "Last DTU"],
-            colWidths: [28, 24, 20, 24, 22],
+            headers: [
+              "Device",
+              "Device ID",
+              "Ignition",
+              "Location",
+              "Last Seen",
+              "Last DTU",
+            ],
+            colWidths: [28, 24, 12, 12, 24, 22],
             sheetName: "Live Monitoring",
             filename: buildExportFilename(),
           });
         }
 
-        DELAY_CATEGORIES.forEach((c) =>
-          $("#fDelay").insertAdjacentHTML(
-            "beforeend",
-            `<option value="${esc(c.key)}">${esc(c.key)}</option>`,
-          ),
-        );
         STALENESS_CATEGORIES.forEach((c) =>
           $("#fStale").insertAdjacentHTML(
             "beforeend",
@@ -200,19 +292,67 @@
           ),
         );
 
-        table.bindControls();
-        $("#export").addEventListener("click", exportXlsx);
+        const urlParams = new URLSearchParams(window.location.search);
+        const initIgnition = urlParams.get("ignition") || "";
+        const initLocation = urlParams.get("location") || "";
+        const initStale = urlParams.get("stale") || "";
+        const initQ = urlParams.get("q") || "";
 
-        $("#fDelay").addEventListener("change", (e) => {
-          state.delay = e.target.value;
+        if (initQ) {
+          state.q = initQ;
+          $("#q").value = initQ;
+        }
+        if (["ON", "OFF", "UNKNOWN"].includes(initIgnition)) {
+          state.ignition = initIgnition;
+          $("#fIgnition").value = initIgnition;
+        }
+        if (["VALID", "INVALID", "UNKNOWN"].includes(initLocation)) {
+          state.location = initLocation;
+          $("#fLocation").value = initLocation;
+        }
+        if (STALENESS_CATEGORIES.some((c) => c.key === initStale)) {
+          state.stale = initStale;
+          $("#fStale").value = initStale;
+        }
+
+        table.bindControls();
+        syncUrl();
+
+        $("#q").addEventListener("input", () => {
+          syncUrl();
+        });
+        $("#fIgnition").addEventListener("change", (e) => {
+          state.ignition = e.target.value;
           state.page = 0;
+          syncUrl();
+          table.render();
+        });
+        $("#fLocation").addEventListener("change", (e) => {
+          state.location = e.target.value;
+          state.page = 0;
+          syncUrl();
           table.render();
         });
         $("#fStale").addEventListener("change", (e) => {
           state.stale = e.target.value;
           state.page = 0;
+          syncUrl();
           table.render();
         });
+        $("#clearFilters").addEventListener("click", () => {
+          state.q = "";
+          state.ignition = "";
+          state.location = "";
+          state.stale = "";
+          state.page = 0;
+          $("#q").value = "";
+          $("#fIgnition").value = "";
+          $("#fLocation").value = "";
+          $("#fStale").value = "";
+          syncUrl();
+          table.render();
+        });
+        $("#export").addEventListener("click", exportXlsx);
 
         poll(async () => {
           state.all = await api("/api/devices");

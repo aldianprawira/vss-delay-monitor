@@ -1,0 +1,669 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Monthly Downtime · VSS Monitoring</title>
+    <link rel="stylesheet" href="/assets/common.css" />
+    <script
+      defer
+      src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"
+    ></script>
+    <script src="/format.js"></script>
+    <script
+      async
+      src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"
+    ></script>
+    <script src="/assets/common.js"></script>
+    <style>
+      .md-charts {
+        display: grid;
+        grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr);
+        gap: 16px;
+        margin-bottom: 16px;
+      }
+      @media (max-width: 1024px) {
+        .md-charts {
+          grid-template-columns: 1fr;
+        }
+      }
+      .md-chart-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 10px;
+      }
+      .md-chart-head h3 {
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body
+    data-page="monthlyDowntime"
+    data-title="Monthly Downtime"
+    data-sub="Monthly aggregation of daily downtime snapshots (TJ rule)"
+  >
+    <main class="content">
+      <div id="loadingBar" class="page-loading-bar" role="status" aria-live="polite">
+        <span class="loading-spinner" aria-hidden="true"></span>
+        <span id="loadingText">Loading monthly downtime…</span>
+      </div>
+      <div
+        id="infoBanner"
+        class="banner"
+        style="
+          display: none;
+          background: var(--badge-info-bg);
+          border-color: var(--badge-info-border);
+          color: var(--badge-info-fg);
+        "
+        role="status"
+      ></div>
+      <div id="err" class="banner" style="display: none" role="alert"></div>
+
+      <div id="mdDataWrap">
+      <div class="grid kpis" id="kpis"></div>
+
+      <div class="card" style="margin-bottom: 16px">
+        <div class="md-chart-head">
+          <h3>Daily trend (click a bar to open day)</h3>
+          <div class="md-toggle" role="group" aria-label="Trend metric">
+            <button type="button" class="active" data-metric="downtime">
+              Downtime
+            </button>
+            <button type="button" data-metric="incidents">Incidents</button>
+          </div>
+        </div>
+        <div class="chart-box tall"><canvas id="dailyTrend"></canvas></div>
+      </div>
+
+      <div class="card">
+        <div class="toolbar" style="margin-bottom: 12px">
+          <div class="md-tabs" role="tablist" aria-label="Monthly downtime view">
+            <button
+              type="button"
+              class="md-tab active"
+              role="tab"
+              aria-selected="true"
+              data-tab="downtime"
+            >
+              Downtime (TJ Rule)<span class="md-tab-count" id="tabDtCount">0</span>
+            </button>
+            <button
+              type="button"
+              class="md-tab"
+              role="tab"
+              aria-selected="false"
+              data-tab="nodata"
+            >
+              No Data All Month<span class="md-tab-count" id="tabNdCount">0</span>
+            </button>
+          </div>
+          <span class="spacer"></span>
+          <label for="q" class="sr-only">Search by device name or ID</label>
+          <input
+            id="q"
+            type="search"
+            placeholder="Search by name or ID…"
+            style="min-width: 220px"
+          />
+          <span id="count" class="pill"></span>
+          <span id="ndCount" class="pill" style="display: none"></span>
+          <button id="export" type="button" class="btn-primary" disabled>
+            Export Excel
+          </button>
+        </div>
+        <div id="dtWrap">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" class="sortable" data-sort="deviceName">
+                  Device <span class="si"></span>
+                </th>
+                <th scope="col" class="sortable" data-sort="deviceId">
+                  Device ID <span class="si"></span>
+                </th>
+                <th scope="col" class="sortable" data-sort="activeDays">
+                  Active Days <span class="si"></span>
+                </th>
+                <th scope="col" class="sortable" data-sort="noDataDays">
+                  No Data Days <span class="si"></span>
+                </th>
+                <th scope="col" class="sortable" data-sort="downtimeDays">
+                  Downtime Days <span class="si"></span>
+                </th>
+                <th scope="col" class="sortable" data-sort="incidents">
+                  Incidents <span class="si"></span>
+                </th>
+                <th scope="col" class="sortable" data-sort="totalDowntimeSec">
+                  Total Downtime <span class="si"></span>
+                </th>
+                <th scope="col" class="sortable" data-sort="worstDaySec">
+                  Worst Day <span class="si"></span>
+                </th>
+                <th scope="col"><span class="sr-only">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <div class="pager">
+          <label for="pageSize">
+            Rows per page
+            <select id="pageSize">
+              <option value="50" selected>50</option>
+              <option value="100">100</option>
+              <option value="200">200</option>
+            </select>
+          </label>
+          <button id="prev" type="button">‹ Previous</button>
+          <span id="pageInfo"></span>
+          <button id="next" type="button">Next ›</button>
+        </div>
+        </div>
+        <div id="ndWrap" style="display: none">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Device</th>
+                  <th scope="col">Device ID</th>
+                  <th scope="col">No Data Days</th>
+                  <th scope="col">Last Ignition</th>
+                  <th scope="col">Last Location</th>
+                  <th scope="col">Last DTU</th>
+                  <th scope="col">Last Seen</th>
+                  <th scope="col"><span class="sr-only">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody id="ndRows"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      </div>
+    </main>
+
+    <script>
+      document.addEventListener("shell-ready", () => {
+        const tp = $("#timePicker");
+        if (tp) {
+          tp.style.display = "inline-flex";
+          tp.style.alignItems = "center";
+          tp.style.gap = "8px";
+          tp.innerHTML = `
+            <label for="mMonth" class="sr-only">Select month</label>
+            <input id="mMonth" type="month" />
+            <button id="refresh" type="button">Load</button>
+          `;
+        }
+
+        function getCurrentMonthWib() {
+          const wibNow = new Date(Date.now() + 7 * 3600 * 1000);
+          return wibNow.toISOString().slice(0, 7);
+        }
+
+        const urlMonth = new URLSearchParams(window.location.search).get("month");
+        const monthInput = $("#mMonth");
+        monthInput.value =
+          urlMonth && /^\d{4}-\d{2}$/.test(urlMonth)
+            ? urlMonth
+            : getCurrentMonthWib();
+
+        let activeTab = "downtime";
+        let trendMetric = "downtime";
+        let currentData = null;
+        let currentNoData = [];
+
+        const state = {
+          all: [],
+          month: monthInput.value,
+          q: "",
+          sort: "totalDowntimeSec",
+          dir: "desc",
+          page: 0,
+          pageSize: 50,
+        };
+
+        const table = createTableController({
+          state,
+          colSpan: 9,
+          emptyMessage:
+            "No daily downtime snapshots found for the selected month.",
+          prepareItems(s) {
+            const q = s.q.trim().toLowerCase();
+            return s.all.filter(
+              (d) =>
+                !q ||
+                (d.deviceName || "").toLowerCase().includes(q) ||
+                String(d.deviceId).toLowerCase().includes(q),
+            );
+          },
+          getSortValue(d, col) {
+            if (
+              col === "activeDays" ||
+              col === "noDataDays" ||
+              col === "downtimeDays" ||
+              col === "incidents" ||
+              col === "totalDowntimeSec" ||
+              col === "worstDaySec"
+            ) {
+              return Number(d[col]) || 0;
+            }
+            return String(d[col] ?? "").toLowerCase();
+          },
+          renderRow(d) {
+            const worst =
+              d.worstDaySec > 0 && d.worstDayDate
+                ? `${formatSec(d.worstDaySec)} <span style="color:var(--muted);font-size:0.74rem">(${esc(d.worstDayDate)})</span>`
+                : "-";
+            return `<tr>
+              <td>${esc(d.deviceName || "-")}</td>
+              <td class="mono">${esc(d.deviceId)}</td>
+              <td class="mono">${Number(d.activeDays || 0)}</td>
+              <td class="mono">${Number(d.noDataDays || 0)}</td>
+              <td class="mono">${Number(d.downtimeDays || 0)}</td>
+              <td class="mono">${Number(d.incidents || 0).toLocaleString()}</td>
+              <td class="mono"${d.totalDowntimeSec > 0 ? ' style="color:var(--danger);font-weight:600"' : ""}>${formatSec(d.totalDowntimeSec)}</td>
+              <td class="mono">${worst}</td>
+              <td><a class="btn-primary" href="${detailHref(d.deviceId, d.deviceName)}">Details</a></td>
+            </tr>`;
+          },
+          onAfterRender(list) {
+            if (activeTab === "downtime") {
+              $("#export").disabled = list.length === 0;
+            }
+          },
+        });
+
+        const renderIgnBadge = renderIgnitionBadge;
+        const renderLocBadge = renderLocationBadge;
+
+        function getFilteredNoData() {
+          const q = ($("#q").value || "").trim().toLowerCase();
+          return currentNoData.filter(
+            (d) =>
+              !q ||
+              (d.deviceName || "").toLowerCase().includes(q) ||
+              String(d.deviceId).toLowerCase().includes(q),
+          );
+        }
+
+        function renderNoDataTable() {
+          const list = getFilteredNoData();
+          const now = Date.now();
+          $("#ndCount").textContent = `${list.length.toLocaleString()} devices`;
+          $("#ndRows").innerHTML =
+            list
+              .map((d) => {
+                const age = d.lastReceived
+                  ? now - new Date(d.lastReceived).getTime()
+                  : null;
+                const staleText =
+                  age !== null
+                    ? `${formatStaleness(age)} ${badge(getStalenessCategory(age))}`
+                    : "-";
+                return `<tr>
+                  <td>${esc(d.deviceName || "-")}</td>
+                  <td class="mono">${esc(d.deviceId)}</td>
+                  <td class="mono">${Number(d.noDataDays || 0)}</td>
+                  <td>${renderIgnBadge(d.lastIgnition)}</td>
+                  <td>${renderLocBadge(d.lastLocation)}</td>
+                  <td class="mono">${d.lastDtu ? new Date(d.lastDtu).toLocaleString() : "-"}</td>
+                  <td>${staleText}</td>
+                  <td><a class="btn-primary" href="${detailHref(d.deviceId, d.deviceName)}">Details</a></td>
+                </tr>`;
+              })
+              .join("") ||
+            `<tr><td class="empty" colspan="8">${currentNoData.length === 0 ? "No devices with zero valid data across the captured snapshots (or older snapshots do not include this list)." : "No devices match the search criteria."}</td></tr>`;
+
+          if (activeTab === "nodata") {
+            $("#export").disabled = list.length === 0;
+          }
+        }
+
+        function applyTabView() {
+          const isDt = activeTab === "downtime";
+          $("#dtWrap").style.display = isDt ? "" : "none";
+          $("#ndWrap").style.display = isDt ? "none" : "";
+          $("#count").style.display = isDt ? "" : "none";
+          $("#ndCount").style.display = isDt ? "none" : "";
+          if (isDt) {
+            $("#export").disabled = table.getFilteredAndSorted().length === 0;
+          } else {
+            renderNoDataTable();
+          }
+        }
+
+        function renderKpis(data) {
+          const t = data?.totals || {};
+          const o = t.outages || {};
+          const devices = Number(t.devices || 0);
+          const withDt = Number(t.devicesWithDowntime || 0);
+          const incidents = Number(t.totalIncidents || 0);
+          const totalSec = Number(t.totalDowntimeSec || 0);
+          const captured = Number(data?.capturedDays || 0);
+          const daysInMonth = Number(data?.daysInMonth || 0);
+          const affectedMin = Number(o.totalAffectedMin || 0);
+          const gapSub =
+            affectedMin > 0
+              ? `${o.serverDownMin || 0}m srv · ${o.wsDownMin || 0}m WS · ${o.vssSilentMin || 0}m VSS`
+              : "no server / WS / VSS gaps";
+
+          $("#kpis").innerHTML =
+            kpi(
+              "Total downtime",
+              formatKpiDuration(totalSec),
+              `${captured} / ${daysInMonth} day snapshots loaded`,
+              totalSec > 0 ? "err" : "ok",
+            ) +
+            kpi(
+              "Total incidents (gap > 5s)",
+              incidents.toLocaleString(),
+              "accumulated across month",
+              incidents > 0 ? "warn" : "ok",
+            ) +
+            kpi(
+              "Devices w/ downtime",
+              withDt.toLocaleString(),
+              `${pct(withDt, devices)}% of ${devices.toLocaleString()} devices`,
+              withDt > 0 ? "warn" : "ok",
+            ) +
+            kpi(
+              "Ingest gaps",
+              `${affectedMin.toLocaleString()}m`,
+              gapSub,
+              affectedMin > 0 ? "warn" : "ok",
+            );
+        }
+
+        function renderTrendChart(daily = []) {
+          const tokens = getThemeChartTokens();
+          const isDt = trendMetric === "downtime";
+          const labels = daily.map((d) => String(d.day).padStart(2, "0"));
+          const values = daily.map((d) => (isDt ? d.downtimeSec : d.incidents));
+          const niceY = isDt
+            ? computeNiceTimeAxis(Math.max(0, ...values), 4)
+            : null;
+
+          upsertChart("dailyTrend", {
+            type: "bar",
+            data: {
+              labels,
+              datasets: [
+                {
+                  label: isDt ? "Downtime" : "Incidents",
+                  data: values,
+                  backgroundColor: daily.map((d) =>
+                    !d.captured
+                      ? "rgba(148, 163, 184, 0.25)"
+                      : isDt
+                        ? "rgba(220, 38, 38, 0.8)"
+                        : "rgba(217, 119, 6, 0.82)",
+                  ),
+                  borderRadius: 3,
+                  maxBarThickness: 26,
+                },
+              ],
+            },
+            options: {
+              responsive: true,
+              maintainAspectRatio: false,
+              onClick(_evt, elements) {
+                if (!elements.length) return;
+                const row = daily[elements[0].index];
+                if (row?.date) {
+                  location.href = `/daily-downtime.html?date=${encodeURIComponent(row.date)}`;
+                }
+              },
+              plugins: {
+                legend: { display: false },
+                tooltip: {
+                  callbacks: {
+                    title(items) {
+                      const row = daily[items[0]?.dataIndex ?? 0];
+                      return row
+                        ? `${row.date}${row.captured ? "" : " (no snapshot)"}`
+                        : "";
+                    },
+                    label(ctx) {
+                      const row = daily[ctx.dataIndex];
+                      if (!row?.captured) return " No snapshot yet";
+                      return trendMetric === "downtime"
+                        ? ` Downtime: ${formatSec(ctx.parsed.y)}`
+                        : ` Incidents: ${Number(ctx.parsed.y).toLocaleString()}`;
+                    },
+                  },
+                },
+              },
+              scales: {
+                x: {
+                  ticks: { color: tokens.textColor, maxRotation: 0 },
+                  grid: { display: false },
+                },
+                y: {
+                  beginAtZero: true,
+                  ...(niceY ? { suggestedMax: niceY.max } : {}),
+                  ticks: {
+                    color: tokens.textColor,
+                    ...(niceY ? { stepSize: niceY.stepSize } : { maxTicksLimit: 6 }),
+                    callback: (v) =>
+                      trendMetric === "downtime"
+                        ? v === 0
+                          ? "0s"
+                          : formatAxisDelay(v * 1000)
+                        : Number(v).toLocaleString(),
+                  },
+                  grid: { color: tokens.gridColor },
+                },
+              },
+            },
+          });
+        }
+
+        function exportXlsx() {
+          if (!window.XLSX) {
+            alert(
+              "Failed to load Excel library. Please check your internet connection and reload the page.",
+            );
+            return;
+          }
+          const wb = XLSX.utils.book_new();
+          const devRows = table.getFilteredAndSorted().map((d) => ({
+            Device: d.deviceName || "-",
+            "Device ID": String(d.deviceId),
+            "Active Days": d.activeDays,
+            "No Data Days": d.noDataDays || 0,
+            "Downtime Days": d.downtimeDays,
+            Incidents: d.incidents,
+            "Total Downtime (sec)": d.totalDowntimeSec,
+            "Total Downtime": formatSec(d.totalDowntimeSec),
+            "Worst Day": d.worstDayDate || "-",
+            "Worst Day (sec)": d.worstDaySec || 0,
+          }));
+          const ws1 = XLSX.utils.json_to_sheet(devRows);
+          ws1["!cols"] = [
+            { wch: 24 },
+            { wch: 22 },
+            { wch: 12 },
+            { wch: 14 },
+            { wch: 15 },
+            { wch: 12 },
+            { wch: 20 },
+            { wch: 16 },
+            { wch: 14 },
+            { wch: 16 },
+          ];
+          XLSX.utils.book_append_sheet(wb, ws1, "By Device");
+
+          const dayRows = (currentData?.daily || []).map((d) => ({
+            Date: d.date,
+            Captured: d.captured ? "YES" : "NO",
+            Devices: d.devices,
+            "No Data Devices": d.noDataDevices || 0,
+            Incidents: d.incidents,
+            "Total Downtime (sec)": d.downtimeSec,
+            "Total Downtime": formatSec(d.downtimeSec),
+            "Server Down (m)": d.serverDownMin,
+            "WS Down (m)": d.wsDownMin,
+            "VSS Silent (m)": d.vssSilentMin,
+          }));
+          const ws2 = XLSX.utils.json_to_sheet(dayRows);
+          ws2["!cols"] = [
+            { wch: 14 },
+            { wch: 10 },
+            { wch: 10 },
+            { wch: 16 },
+            { wch: 12 },
+            { wch: 20 },
+            { wch: 16 },
+            { wch: 16 },
+            { wch: 14 },
+            { wch: 15 },
+          ];
+          XLSX.utils.book_append_sheet(wb, ws2, "Daily Breakdown");
+
+          const ndRows = (currentNoData || []).map((d) => ({
+            Device: d.deviceName || "-",
+            "Device ID": String(d.deviceId),
+            "No Data Days": d.noDataDays || 0,
+            "Last Ignition":
+              d.lastIgnition === 1 ? "ON" : d.lastIgnition === 0 ? "OFF" : "-",
+            "Last Location":
+              d.lastLocation === 1
+                ? "VALID"
+                : d.lastLocation === 0
+                  ? "INVALID"
+                  : "-",
+            "Last DTU": d.lastDtu
+              ? new Date(d.lastDtu).toLocaleString()
+              : "-",
+            "Last Seen": d.lastReceived
+              ? new Date(d.lastReceived).toLocaleString()
+              : "-",
+          }));
+          const ws3 = XLSX.utils.json_to_sheet(ndRows);
+          ws3["!cols"] = [
+            { wch: 24 },
+            { wch: 22 },
+            { wch: 14 },
+            { wch: 14 },
+            { wch: 14 },
+            { wch: 22 },
+            { wch: 22 },
+          ];
+          XLSX.utils.book_append_sheet(wb, ws3, "No Data All Month");
+
+          XLSX.writeFile(wb, `monthly-downtime_${state.month}.xlsx`);
+        }
+
+        function setPageLoading(isLoading, text = "Loading monthly downtime…") {
+          const bar = $("#loadingBar");
+          const wrap = $("#mdDataWrap");
+          const btn = $("#refresh");
+          $("#loadingText").textContent = text;
+          bar.classList.toggle("active", isLoading);
+          wrap.classList.toggle("loading-dim", isLoading);
+          btn.disabled = isLoading;
+          monthInput.disabled = isLoading;
+          if (isLoading) setStatus(true, "Loading…");
+        }
+
+        async function load() {
+          const errEl = $("#err");
+          const infoEl = $("#infoBanner");
+          errEl.style.display = "none";
+          errEl.textContent = "";
+          infoEl.style.display = "none";
+          infoEl.textContent = "";
+
+          const selected = monthInput.value || getCurrentMonthWib();
+          state.month = selected;
+          state.page = 0;
+          history.replaceState(
+            null,
+            "",
+            `${location.pathname}?month=${encodeURIComponent(selected)}`,
+          );
+          setPageLoading(true, `Loading monthly downtime for ${selected}…`);
+
+          try {
+            const data = await api(
+              `/api/monthly-downtime?month=${encodeURIComponent(selected)}`,
+            );
+            currentData = data;
+            state.all = data.devices || [];
+            currentNoData = data.noDataDevices || [];
+            $("#tabDtCount").textContent = state.all.length.toLocaleString();
+            $("#tabNdCount").textContent = currentNoData.length.toLocaleString();
+            renderKpis(data);
+            renderTrendChart(data.daily || []);
+            if (data.capturedDays < data.elapsedDays) {
+              infoEl.textContent = `Showing ${data.capturedDays} of ${data.elapsedDays} elapsed days with saved snapshots in ${selected}. Missing days have not been snapshotted yet.`;
+              infoEl.style.display = "";
+            }
+            table.render();
+            renderNoDataTable();
+            applyTabView();
+            setStatus(true);
+          } catch (err) {
+            currentData = null;
+            state.all = [];
+            currentNoData = [];
+            $("#tabDtCount").textContent = "0";
+            $("#tabNdCount").textContent = "0";
+            renderKpis(null);
+            renderTrendChart([]);
+            table.render();
+            renderNoDataTable();
+            applyTabView();
+            errEl.textContent = `Failed to load monthly downtime: ${err.message}`;
+            errEl.style.display = "";
+            setStatus(false);
+          } finally {
+            setPageLoading(false);
+          }
+        }
+
+        document.querySelectorAll(".md-tab").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            activeTab = btn.dataset.tab;
+            document.querySelectorAll(".md-tab").forEach((b) => {
+              const on = b === btn;
+              b.classList.toggle("active", on);
+              b.setAttribute("aria-selected", String(on));
+            });
+            applyTabView();
+          });
+        });
+
+        $("#q").addEventListener("input", () => {
+          if (activeTab === "nodata") renderNoDataTable();
+        });
+
+        document.querySelectorAll(".md-toggle button").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            trendMetric = btn.dataset.metric;
+            document.querySelectorAll(".md-toggle button").forEach((b) => {
+              b.classList.toggle("active", b === btn);
+            });
+            if (charts.dailyTrend) {
+              charts.dailyTrend.destroy();
+              delete charts.dailyTrend;
+            }
+            renderTrendChart(currentData?.daily || []);
+          });
+        });
+
+        table.bindControls();
+        $("#refresh").addEventListener("click", load);
+        monthInput.addEventListener("change", load);
+        $("#export").addEventListener("click", exportXlsx);
+
+        load();
+      });
+    </script>
+  </body>
+</html>

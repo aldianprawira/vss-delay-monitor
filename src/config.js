@@ -23,7 +23,7 @@ module.exports = {
   TRAFFIC_FLUSH_INTERVAL_MS: 10000,
   STATS_LOG_INTERVAL_MS: 60000,
   MAX_BUFFER_RECORDS: 50000,
-  // 5,000 rows * 6 columns = 30,000 parameters, staying safely below PostgreSQL's 65,535 limit.
+  // 5,000 rows * 7 columns = 35,000 parameters, staying safely below PostgreSQL's 65,535 limit.
   INSERT_CHUNK_SIZE: 5000,
 
   LOGIN_TIMEOUT_MS: 10000,

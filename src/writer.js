@@ -2,6 +2,7 @@ const {
   INSERT_CHUNK_SIZE,
   FLUSH_INTERVAL_MS,
   TRAFFIC_FLUSH_INTERVAL_MS,
+  ACTION_DEVICE_DATA,
 } = require("./config");
 const { writerPool, withTransaction } = require("./db");
 const {
@@ -13,6 +14,12 @@ const {
   drainTrafficCounter,
   restoreTrafficCounter,
 } = require("./state");
+const { createLogger, createThrottledLogger } = require("./logger");
+
+const log = createLogger("writer");
+const logFlushErr = createThrottledLogger(log.error, 10000);
+const logTrafficErr = createThrottledLogger(log.error, 15000);
+const SLOW_FLUSH_MS = 500;
 
 function buildValuesClause(rowCount, colCount) {
   const rows = [];
@@ -34,10 +41,11 @@ function chunkArray(arr, size) {
 const toRecordParams = (r) => [
   r.deviceId,
   r.deviceName,
-  r.nodeId,
   r.dtu,
   r.receivedAt,
   r.delayMs,
+  r.ignition,
+  r.hasLocation,
 ];
 
 function collapseLatestByDevice(batch) {
@@ -57,65 +65,15 @@ function collapseLatestByDevice(batch) {
   return [...map.values()];
 }
 
-function aggregateByMinute(batch) {
-  const map = new Map();
-  for (const r of batch) {
-    const bucketEpoch = Math.floor(r.receivedAt.getTime() / 60000) * 60000;
-    const cur = map.get(bucketEpoch);
-    if (cur) {
-      cur.cnt++;
-      cur.sum += r.delayMs;
-      if (r.delayMs > cur.max) cur.max = r.delayMs;
-    } else {
-      map.set(bucketEpoch, {
-        bucket: new Date(bucketEpoch),
-        cnt: 1,
-        sum: r.delayMs,
-        max: r.delayMs,
-      });
-    }
-  }
-  // Consistent ordering prevents row-level lock deadlocks during concurrent upserts.
-  return [...map.values()].sort((a, b) => a.bucket - b.bucket);
-}
-
-function aggregateDevice10m(batch) {
-  const map = new Map();
-  for (const r of batch) {
-    const bucketEpoch = Math.floor(r.receivedAt.getTime() / 600000) * 600000;
-    const key = `${bucketEpoch}|${r.deviceId}`;
-    const cur = map.get(key);
-    if (cur) {
-      cur.cnt++;
-      if (r.delayMs > cur.max) cur.max = r.delayMs;
-      if (r.deviceName) cur.name = r.deviceName;
-    } else {
-      map.set(key, {
-        deviceId: r.deviceId,
-        bucket: new Date(bucketEpoch),
-        cnt: 1,
-        max: r.delayMs,
-        name: r.deviceName,
-      });
-    }
-  }
-  return [...map.values()].sort((a, b) =>
-    a.deviceId < b.deviceId
-      ? -1
-      : a.deviceId > b.deviceId
-        ? 1
-        : a.bucket - b.bucket,
-  );
-}
-
 const IS_FRESHER_DTU = "EXCLUDED.last_dtu >= device_latest_state.last_dtu";
 const UPSERT_LATEST_SQL_TAIL = `
   ON CONFLICT (device_id) DO UPDATE SET
     last_received = GREATEST(device_latest_state.last_received, EXCLUDED.last_received),
     device_name   = CASE WHEN ${IS_FRESHER_DTU} THEN EXCLUDED.device_name ELSE device_latest_state.device_name END,
-    node_id       = CASE WHEN ${IS_FRESHER_DTU} THEN EXCLUDED.node_id ELSE device_latest_state.node_id END,
     last_dtu      = GREATEST(device_latest_state.last_dtu, EXCLUDED.last_dtu),
     delay_ms      = CASE WHEN ${IS_FRESHER_DTU} THEN EXCLUDED.delay_ms ELSE device_latest_state.delay_ms END,
+    ignition      = CASE WHEN ${IS_FRESHER_DTU} THEN EXCLUDED.ignition ELSE device_latest_state.ignition END,
+    has_location  = CASE WHEN ${IS_FRESHER_DTU} THEN EXCLUDED.has_location ELSE device_latest_state.has_location END,
     updated_at    = now()`;
 
 async function insertBatch(batch) {
@@ -123,33 +81,9 @@ async function insertBatch(batch) {
     for (const part of chunkArray(batch, INSERT_CHUNK_SIZE)) {
       await client.query(
         `INSERT INTO device_delay_history
-           (device_id, device_name, node_id, dtu, received_at, delay_ms)
-         VALUES ${buildValuesClause(part.length, 6)}`,
+           (device_id, device_name, dtu, received_at, delay_ms, ignition, has_location)
+         VALUES ${buildValuesClause(part.length, 7)}`,
         part.flatMap(toRecordParams),
-      );
-    }
-
-    for (const part of chunkArray(aggregateByMinute(batch), INSERT_CHUNK_SIZE)) {
-      await client.query(
-        `INSERT INTO delay_rollup_minute (bucket, cnt, sum_delay, max_delay)
-         VALUES ${buildValuesClause(part.length, 4)}
-         ON CONFLICT (bucket) DO UPDATE SET
-           cnt       = delay_rollup_minute.cnt + EXCLUDED.cnt,
-           sum_delay = delay_rollup_minute.sum_delay + EXCLUDED.sum_delay,
-           max_delay = GREATEST(delay_rollup_minute.max_delay, EXCLUDED.max_delay)`,
-        part.flatMap((m) => [m.bucket, m.cnt, m.sum, m.max]),
-      );
-    }
-
-    for (const part of chunkArray(aggregateDevice10m(batch), INSERT_CHUNK_SIZE)) {
-      await client.query(
-        `INSERT INTO delay_rollup_device_10m (device_id, bucket, cnt, max_delay, device_name)
-         VALUES ${buildValuesClause(part.length, 5)}
-         ON CONFLICT (device_id, bucket) DO UPDATE SET
-           cnt         = delay_rollup_device_10m.cnt + EXCLUDED.cnt,
-           max_delay   = GREATEST(delay_rollup_device_10m.max_delay, EXCLUDED.max_delay),
-           device_name = COALESCE(EXCLUDED.device_name, delay_rollup_device_10m.device_name)`,
-        part.flatMap((d) => [d.deviceId, d.bucket, d.cnt, d.max, d.name]),
       );
     }
 
@@ -159,8 +93,8 @@ async function insertBatch(batch) {
     )) {
       await client.query(
         `INSERT INTO device_latest_state
-           (device_id, device_name, node_id, last_dtu, last_received, delay_ms)
-         VALUES ${buildValuesClause(part.length, 6)}
+           (device_id, device_name, last_dtu, last_received, delay_ms, ignition, has_location)
+         VALUES ${buildValuesClause(part.length, 7)}
          ${UPSERT_LATEST_SQL_TAIL}`,
         part.flatMap(toRecordParams),
       );
@@ -197,8 +131,8 @@ async function writeBatchWithIsolation(batch) {
     }
     if (batch.length === 1) {
       stats.rejected++;
-      console.error(
-        `❌ Database rejected record (device ${batch[0].deviceId}, delay ${batch[0].delayMs}ms): ${err.message}`,
+      log.error(
+        `Database rejected record (device=${batch[0].deviceId}, delay=${batch[0].delayMs}ms): ${err.message}`,
       );
       return [];
     }
@@ -211,11 +145,12 @@ async function writeBatchWithIsolation(batch) {
 }
 
 let isFlushingBuffer = false;
-let lastFlushErrorLogAt = 0;
+let flushOutageStartedAt = null;
 
 async function flushBuffer() {
   if (isFlushingBuffer || getBufferSize() === 0) return;
   isFlushingBuffer = true;
+  const startedAt = Date.now();
   const batch = drainBuffer();
   let unwritten;
   try {
@@ -227,27 +162,57 @@ async function flushBuffer() {
     isFlushingBuffer = false;
   }
 
+  const durationMs = Date.now() - startedAt;
   if (unwritten.length === 0) {
     ingest.lastFlushOkAt = Date.now();
+    if (flushOutageStartedAt !== null) {
+      const outageSec = Math.round((Date.now() - flushOutageStartedAt) / 1000);
+      log.info(
+        `DB write recovered after ${outageSec}s outage (flushed ${batch.length} rows in ${durationMs}ms).`,
+      );
+      flushOutageStartedAt = null;
+    } else if (durationMs > SLOW_FLUSH_MS) {
+      log.warn(
+        `Slow flush: ${durationMs}ms (${batch.length} rows, buffer=${getBufferSize()})`,
+      );
+    }
     return;
   }
 
+  if (flushOutageStartedAt === null) {
+    flushOutageStartedAt = Date.now();
+  }
   requeueRecords(unwritten);
   ingest.lastFlushErrorAt = Date.now();
   ingest.lastFlushError = lastWriteError?.message || "unknown";
-  const now = Date.now();
-  if (now - lastFlushErrorLogAt > 10000) {
-    lastFlushErrorLogAt = now;
-    console.error(
-      `❌ Failed to write batch to database; requeued ${unwritten.length} records (buffer=${getBufferSize()}): ${ingest.lastFlushError}`,
-    );
-  }
+  logFlushErr(
+    `Failed to write batch; requeued ${unwritten.length} records (buffer=${getBufferSize()}): ${ingest.lastFlushError}`,
+  );
 }
 
 let isFlushingTraffic = false;
+let ingestStatusTableReady = false;
+
+async function ensureIngestStatusTable() {
+  if (ingestStatusTableReady) return;
+  await writerPool.query(`
+    CREATE TABLE IF NOT EXISTS ingest_status_minute (
+      bucket_start TIMESTAMPTZ PRIMARY KEY,
+      ws_state     TEXT NOT NULL,
+      data_count   INTEGER NOT NULL DEFAULT 0,
+      last_error   TEXT
+    )
+  `);
+  ingestStatusTableReady = true;
+}
 
 async function writeTrafficSnapshot(snapshot) {
   const bucketStart = new Date(Math.floor(Date.now() / 60000) * 60000);
+  const dataCount = Number(snapshot[ACTION_DEVICE_DATA]) || 0;
+  const wsState = ingest.wsState || "disconnected";
+  const lastError = wsState !== "connected" ? ingest.lastError || null : null;
+
+  await ensureIngestStatusTable();
   await withTransaction(writerPool, async (client) => {
     for (const [action, count] of Object.entries(snapshot)) {
       await client.query(
@@ -258,23 +223,39 @@ async function writeTrafficSnapshot(snapshot) {
         [action, count, bucketStart],
       );
     }
+
+    await client.query(
+      `INSERT INTO ingest_status_minute (bucket_start, ws_state, data_count, last_error)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (bucket_start) DO UPDATE SET
+         data_count = ingest_status_minute.data_count + EXCLUDED.data_count,
+         ws_state   = CASE
+                        WHEN ingest_status_minute.data_count + EXCLUDED.data_count > 0 THEN 'connected'
+                        ELSE EXCLUDED.ws_state
+                      END,
+         last_error = CASE
+                        WHEN EXCLUDED.last_error IS NOT NULL THEN EXCLUDED.last_error
+                        ELSE ingest_status_minute.last_error
+                      END`,
+      [bucketStart, wsState, dataCount, lastError],
+    );
   });
 }
 
 async function flushTraffic() {
   if (isFlushingTraffic) return;
   const snapshot = drainTrafficCounter();
-  if (Object.keys(snapshot).length === 0) return;
 
+  // Always flush even when snapshot is empty so ingest_status_minute distinguishes
+  // server downtime (missing row) from WS disconnection and silent upstream VSS.
   isFlushingTraffic = true;
   try {
     await writeTrafficSnapshot(snapshot);
   } catch (err) {
-    restoreTrafficCounter(snapshot);
-    console.error(
-      "❌ Failed to flush traffic counters (will retry):",
-      err.message,
-    );
+    if (Object.keys(snapshot).length > 0) {
+      restoreTrafficCounter(snapshot);
+    }
+    logTrafficErr("Failed to flush traffic counters (will retry):", err.message);
   } finally {
     isFlushingTraffic = false;
   }

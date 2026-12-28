@@ -11,39 +11,222 @@
     ></script>
     <script src="/format.js"></script>
     <script src="/assets/common.js"></script>
+    <style>
+      .trend-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-bottom: 14px;
+        padding-bottom: 10px;
+        border-bottom: 1px solid var(--border);
+      }
+      .trend-head h3 {
+        margin: 0;
+      }
+      .trend-head-right {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .trend-meta {
+        font-size: 0.75rem;
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+      }
+      .trend-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0;
+      }
+      .trend-panel {
+        min-width: 0;
+        padding: 0 18px;
+      }
+      .trend-panel:first-child {
+        padding-left: 0;
+      }
+      .trend-panel:last-child {
+        padding-right: 0;
+      }
+      .trend-panel + .trend-panel {
+        border-left: 1px solid var(--border);
+      }
+      .trend-panel-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 8px;
+      }
+      .trend-panel-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 0.78rem;
+        font-weight: 600;
+        color: var(--muted);
+      }
+      .trend-panel-val {
+        font-size: 0.84rem;
+        font-weight: 700;
+        color: var(--text);
+        font-variant-numeric: tabular-nums;
+      }
+      .trend-dot {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 0.72rem;
+        font-weight: 500;
+        color: var(--muted);
+      }
+      .trend-dot i {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        display: inline-block;
+      }
+      .ov-pies {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px;
+        margin-bottom: 16px;
+      }
+      .ov-pie-box {
+        position: relative;
+        height: 196px;
+        max-width: 460px;
+        margin: 0 auto;
+      }
+      .trend-grid.is-wide {
+        grid-template-columns: 1fr;
+        gap: 18px;
+      }
+      .trend-grid.is-wide .trend-panel {
+        padding: 0;
+      }
+      .trend-grid.is-wide .trend-panel + .trend-panel {
+        border-left: none;
+        border-top: 1px solid var(--border);
+        padding-top: 16px;
+      }
+      .trend-grid.is-wide .chart-box.compact {
+        height: 210px !important;
+      }
+      @media (max-width: 1024px) {
+        .trend-grid {
+          grid-template-columns: 1fr;
+          gap: 18px;
+        }
+        .trend-panel {
+          padding: 0;
+        }
+        .trend-panel + .trend-panel {
+          border-left: none;
+          border-top: 1px solid var(--border);
+          padding-top: 16px;
+        }
+        .ov-pies {
+          grid-template-columns: 1fr;
+        }
+      }
+      .ov-pair {
+        display: grid;
+        grid-template-columns: minmax(300px, 1fr) minmax(0, 1.9fr);
+        gap: 16px;
+        margin-bottom: 16px;
+      }
+      .ov-pair-even {
+        display: grid;
+        grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+        gap: 16px;
+        margin-bottom: 16px;
+      }
+      .ov-trend-bar {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 10px;
+        margin-bottom: 10px;
+      }
+      .trend-grid.is-wide {
+        grid-template-columns: 1fr;
+        gap: 18px;
+      }
+      .trend-grid.is-wide .trend-panel {
+        padding: 0;
+      }
+      .trend-grid.is-wide .trend-panel + .trend-panel {
+        border-left: none;
+        border-top: 1px solid var(--border);
+        padding-top: 16px;
+      }
+      .trend-grid.is-wide .chart-box.compact {
+        height: 210px !important;
+      }
+      @media (max-width: 1024px) {
+        .ov-pair,
+        .ov-pair-even {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
   </head>
   <body
     data-page="index"
     data-title="Overview"
-    data-sub="Real-time fleet staleness and delay telemetry"
+    data-sub="Real-time fleet reporting and delay telemetry"
   >
     <main class="content">
       <div class="grid kpis" id="kpis"></div>
 
-      <div class="grid even">
+      <div class="ov-pies">
         <div class="card">
-          <h3>Staleness status distribution</h3>
-          <div class="chart-box compact"><canvas id="stalePie"></canvas></div>
+          <h3>Last seen distribution</h3>
+          <div class="ov-pie-box"><canvas id="stalePie"></canvas></div>
         </div>
-
         <div class="card">
-          <h3>Status legend</h3>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Status</th>
-                  <th scope="col">Silent duration</th>
-                </tr>
-              </thead>
-              <tbody id="legend"></tbody>
-            </table>
+          <h3>Ignition distribution</h3>
+          <div class="ov-pie-box"><canvas id="ignitionPie"></canvas></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom: 16px">
+        <div class="trend-head">
+          <h3>Fleet trend</h3>
+          <div class="trend-head-right">
+            <span id="trendNote" class="trend-meta"></span>
+            <div class="trend-toggle" role="group" aria-label="Trend range">
+              <button type="button" class="active" data-range="24h">24h</button>
+              <button type="button" data-range="7d">7d</button>
+            </div>
           </div>
         </div>
-
-        <div class="card">
-          <h3>Delay distribution (online devices)</h3>
-          <div class="chart-box compact"><canvas id="delayPie"></canvas></div>
+        <div class="trend-grid" id="trendGrid">
+          <div class="trend-panel">
+            <div class="trend-panel-head">
+              <span class="trend-panel-title">
+                <span>Last seen</span>
+                <span class="trend-dot"><i style="background:#059669"></i>&lt; 1h</span>
+                <span class="trend-dot"><i style="background:#dc2626"></i>&gt; 6h</span>
+              </span>
+            </div>
+            <div class="chart-box compact" style="height: 175px"><canvas id="trendLsChart"></canvas></div>
+          </div>
+          <div class="trend-panel">
+            <div class="trend-panel-head">
+              <span class="trend-panel-title">Ignition ON</span>
+            </div>
+            <div class="chart-box compact" style="height: 175px"><canvas id="trendIgnChart"></canvas></div>
+          </div>
+          <div class="trend-panel">
+            <div class="trend-panel-head">
+              <span class="trend-panel-title">Location valid</span>
+            </div>
+            <div class="chart-box compact" style="height: 175px"><canvas id="trendLocChart"></canvas></div>
+          </div>
         </div>
       </div>
 
@@ -56,12 +239,30 @@
                 <th scope="col">#</th>
                 <th scope="col">Device</th>
                 <th scope="col">Device ID</th>
+                <th scope="col">Ignition</th>
                 <th scope="col">Last Seen</th>
-                <th scope="col">Status</th>
                 <th scope="col"><span class="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody id="stale"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom: 16px">
+        <h3>Last Seen vs Ignition</h3>
+        <div class="status-matrix-wrap">
+          <table class="status-matrix">
+            <thead>
+              <tr>
+                <th scope="col" class="col-status">Last Seen</th>
+                <th scope="col">Ignition ON</th>
+                <th scope="col">Ignition OFF</th>
+                <th scope="col" class="col-total">Total</th>
+              </tr>
+            </thead>
+            <tbody id="statusMatrix"></tbody>
+            <tfoot id="statusMatrixFoot"></tfoot>
           </table>
         </div>
       </div>
@@ -75,18 +276,17 @@
           ><h3>Live Monitoring</h3>
           <p>Complete device directory with filtering, sorting, and export.</p></a
         >
-        <a class="card link-card" href="/summary.html"
-          ><h3>Daily Summary</h3>
+        <a class="card link-card" href="/daily-downtime.html"
+          ><h3>Daily Downtime</h3>
           <p>
-            Midnight snapshot of offline devices and daily per-device delay
-            metrics.
+            Per-device daily downtime and hourly breakdown based on the TJ rule.
           </p></a
         >
-        <a class="card link-card" href="/monthly.html"
-          ><h3>Monthly Summary</h3>
+        <a class="card link-card" href="/monthly-downtime.html"
+          ><h3>Monthly Downtime</h3>
           <p>
-            Historical daily trends and monthly per-device offline frequency and
-            delay aggregation.
+            Monthly daily trends, top downtime devices, and per-device downtime
+            aggregation.
           </p></a
         >
       </div>
@@ -94,19 +294,176 @@
 
     <script>
       document.addEventListener("shell-ready", () => {
-        const rangeLabel = (c) =>
-          !Number.isFinite(c.max)
-            ? `more than ${formatAxisDelay(c.min)}`
-            : c.min === 0
-              ? `less than ${formatAxisDelay(c.max)}`
-              : `${formatAxisDelay(c.min)} to ${formatAxisDelay(c.max)}`;
+        const ignitionKey = (v) =>
+          v === 1 || v === "1"
+            ? "ON"
+            : v === 0 || v === "0"
+              ? "OFF"
+              : "UNKNOWN";
 
-        $("#legend").innerHTML = STALENESS_CATEGORIES.map(
-          (c) => `<tr>
-            <td>${badge(c)}</td>
-            <td>${esc(rangeLabel(c))}</td>
-          </tr>`,
-        ).join("");
+        const renderIgnition = (key) => {
+          if (key === "ON") return badge({ key: "ON", tone: "ok" });
+          if (key === "OFF") return badge({ key: "OFF", tone: "err" });
+          return "-";
+        };
+
+        const matrixHref = (stale, ign) => {
+          const params = new URLSearchParams();
+          if (stale) params.set("stale", stale);
+          if (ign) params.set("ignition", ign);
+          const qs = params.toString();
+          return qs ? `/devices.html?${qs}` : "/devices.html";
+        };
+
+        const getMatrixClass = (staleKey, ignKey, count) => {
+          if (count === 0) return "matrix-zero";
+          const firstKey = STALENESS_CATEGORIES[0]?.key;
+          const lastKey = STALENESS_CATEGORIES[STALENESS_CATEGORIES.length - 1]?.key;
+          if (staleKey === firstKey) {
+            if (ignKey === "ON") return "matrix-ok";
+            if (ignKey === "OFF") return "matrix-info";
+            return "matrix-muted";
+          }
+          if (staleKey !== lastKey) {
+            if (ignKey === "ON") return "matrix-warn";
+            return "matrix-muted";
+          }
+          if (ignKey === "ON") return "matrix-err";
+          return "matrix-muted";
+        };
+
+        let trendRange = "24h";
+
+        function formatTrendLabel(ms, range) {
+          const d = new Date(ms);
+          const pad = (n) => String(n).padStart(2, "0");
+          if (range === "7d") {
+            return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:00`;
+          }
+          return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        }
+
+        function buildSimpleTrendConfig(labels, datasets) {
+          const tokens = getThemeChartTokens();
+          return {
+            type: "line",
+            data: { labels, datasets },
+            options: {
+              responsive: true,
+              maintainAspectRatio: false,
+              interaction: { mode: "index", intersect: false },
+              plugins: {
+                legend: { display: false },
+              },
+              scales: {
+                x: {
+                  ticks: {
+                    color: tokens.textColor,
+                    maxTicksLimit: trendRange === "7d" ? 10 : 6,
+                    maxRotation: 0,
+                  },
+                  grid: { display: false },
+                },
+                y: {
+                  beginAtZero: true,
+                  ticks: { color: tokens.textColor, precision: 0, maxTicksLimit: 5 },
+                  grid: { color: tokens.gridColor },
+                },
+              },
+            },
+          };
+        }
+
+        async function loadFleetTrend() {
+          try {
+            const res = await api(`/api/fleet/trend?range=${trendRange}`);
+            const pts = res.points || [];
+            const labels = pts.map((p) =>
+              formatTrendLabel(new Date(p.bucket_start).getTime(), trendRange),
+            );
+            const noteEl = $("#trendNote");
+            noteEl.textContent =
+              pts.length <= 1
+                ? "Collecting 5m snapshots…"
+                : `${pts.length.toLocaleString()} pts · 5m interval`;
+
+            upsertChart(
+              "trendIgnChart",
+              buildSimpleTrendConfig(labels, [
+                {
+                  label: "Ignition ON",
+                  data: pts.map((p) => Number(p.ign_on) || 0),
+                  borderColor: "#059669",
+                  backgroundColor: "rgba(5, 150, 105, 0.12)",
+                  fill: true,
+                  tension: 0.25,
+                  borderWidth: 2,
+                  pointRadius: pts.length <= 2 ? 3 : 0,
+                },
+              ]),
+            );
+
+            upsertChart(
+              "trendLsChart",
+              buildSimpleTrendConfig(labels, [
+                {
+                  label: "< 1h",
+                  data: pts.map((p) => Number(p.ls_lt_1h) || 0),
+                  borderColor: "#059669",
+                  backgroundColor: "transparent",
+                  tension: 0.25,
+                  borderWidth: 2,
+                  pointRadius: pts.length <= 2 ? 3 : 0,
+                },
+                {
+                  label: "> 6h",
+                  data: pts.map((p) => Number(p.ls_gt_6h) || 0),
+                  borderColor: "#dc2626",
+                  backgroundColor: "transparent",
+                  tension: 0.25,
+                  borderWidth: 2,
+                  pointRadius: pts.length <= 2 ? 3 : 0,
+                },
+              ]),
+            );
+
+            upsertChart(
+              "trendLocChart",
+              buildSimpleTrendConfig(labels, [
+                {
+                  label: "Location valid",
+                  data: pts.map((p) => Number(p.loc_valid) || 0),
+                  borderColor: "#2563eb",
+                  backgroundColor: "rgba(37, 99, 235, 0.10)",
+                  fill: true,
+                  tension: 0.25,
+                  borderWidth: 2,
+                  pointRadius: pts.length <= 2 ? 3 : 0,
+                },
+              ]),
+            );
+          } catch (_) {}
+        }
+
+        document.querySelectorAll(".trend-toggle button").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            trendRange = btn.dataset.range;
+            $("#trendGrid").classList.toggle("is-wide", trendRange === "7d");
+            document.querySelectorAll(".trend-toggle button").forEach((b) => {
+              b.classList.toggle("active", b === btn);
+            });
+            ["trendLsChart", "trendIgnChart", "trendLocChart"].forEach((id) => {
+              if (charts[id]) {
+                charts[id].destroy();
+                delete charts[id];
+              }
+            });
+            loadFleetTrend();
+          });
+        });
+
+        loadFleetTrend();
+        setInterval(loadFleetTrend, 60000);
 
         poll(async () => {
           const devices = await api("/api/devices");
@@ -115,28 +472,27 @@
           const staleCounts = Object.fromEntries(
             STALENESS_CATEGORIES.map((c) => [c.key, 0]),
           );
-          const onlineDelayCounts = Object.fromEntries(
-            DELAY_CATEGORIES.map((c) => [c.key, 0]),
+          const ignitionCounts = { ON: 0, OFF: 0, UNKNOWN: 0 };
+          const matrix = Object.fromEntries(
+            STALENESS_CATEGORIES.map((c) => [
+              c.key,
+              { ON: 0, OFF: 0, UNKNOWN: 0 },
+            ]),
           );
 
-          const onlineKey = STALENESS_CATEGORIES[0]?.key || "ONLINE";
+          const onlineKey = STALENESS_CATEGORIES[0]?.key || "< 1h";
           const offlineKey =
             STALENESS_CATEGORIES[STALENESS_CATEGORIES.length - 1]?.key ||
-            "OFFLINE";
-          const healthyDelayKey = DELAY_CATEGORIES[0]?.key || "0-5s";
-          const delayThresholdLabel = formatAxisDelay(
-            DELAY_CATEGORIES[0]?.max || 5000,
-          );
+            "> 6h";
 
           const enriched = devices.map((d) => {
             const age = now - new Date(d.last_received).getTime();
             const staleCat = getStalenessCategory(age);
-            const delayCat = getCategory(d.delay_ms);
+            const ign = ignitionKey(d.ignition);
             staleCounts[staleCat.key]++;
-            if (staleCat.key === onlineKey) {
-              onlineDelayCounts[delayCat.key]++;
-            }
-            return { ...d, age, staleCat, delayCat };
+            ignitionCounts[ign]++;
+            matrix[staleCat.key][ign]++;
+            return { ...d, age, staleCat, ign };
           });
 
           const totalDevices = devices.length;
@@ -145,29 +501,62 @@
           const warningCount = STALENESS_CATEGORIES.filter(
             (c) => c.key !== onlineKey && c.key !== offlineKey,
           ).reduce((sum, c) => sum + (staleCounts[c.key] || 0), 0);
-          const onlineDelayedCount = DELAY_CATEGORIES.filter(
-            (c) => c.key !== healthyDelayKey,
-          ).reduce((sum, c) => sum + (onlineDelayCounts[c.key] || 0), 0);
 
           $("#kpis").innerHTML =
             kpi(
               "Total devices",
               totalDevices.toLocaleString(),
-              `${onlineCount.toLocaleString()} online · ${warningCount.toLocaleString()} warning`,
+              `${onlineCount.toLocaleString()} ${onlineKey} · ${warningCount.toLocaleString()} 1-6h`,
               "primary",
             ) +
             kpi(
-              "Total offline",
+              `Last seen ${offlineKey}`,
               offlineCount.toLocaleString(),
               `${pct(offlineCount, totalDevices)}% of total devices`,
               offlineCount > 0 ? "err" : "ok",
             ) +
             kpi(
-              `Total devices delay > ${delayThresholdLabel}`,
-              onlineDelayedCount.toLocaleString(),
-              `${pct(onlineDelayedCount, onlineCount)}% of ${onlineCount.toLocaleString()} online devices`,
-              onlineDelayedCount > 0 ? "warn" : "ok",
+              "Total devices ignition ON",
+              ignitionCounts.ON.toLocaleString(),
+              `${pct(ignitionCounts.ON, totalDevices)}% of total devices`,
+              "ok",
             );
+
+          $("#statusMatrix").innerHTML = STALENESS_CATEGORIES.map((cat) => {
+            const row = matrix[cat.key];
+            const rowTotal = staleCounts[cat.key] || 0;
+            const cells = ["ON", "OFF"]
+              .map((ign) => {
+                const count = row[ign] || 0;
+                const cls = getMatrixClass(cat.key, ign, count);
+                const share = totalDevices > 0 ? (count / totalDevices) * 100 : 0;
+                const pctText = count > 0 ? `${share.toFixed(1)}%` : "";
+                return `<td>
+                  <a class="matrix-cell ${cls}" href="${matrixHref(cat.key, ign)}">
+                    <div class="matrix-cell-top">
+                      <span class="matrix-num">${count.toLocaleString()}</span>
+                      ${pctText ? `<span class="matrix-pct"><span class="matrix-dot" style="display:inline-block;margin-right:6px;vertical-align:middle"></span>${pctText}</span>` : ""}
+                    </div>
+                    <div class="matrix-bar"><span style="width:${Math.max(share, count > 0 ? 3 : 0)}%"></span></div>
+                  </a>
+                </td>`;
+              })
+              .join("");
+            return `<tr>
+              <th scope="row">${badge(cat)}</th>
+              ${cells}
+              <td>
+                <a class="matrix-total" href="${matrixHref(cat.key, "")}">${rowTotal.toLocaleString()}</a>
+              </td>
+            </tr>`;
+          }).join("");
+
+          $("#statusMatrixFoot").innerHTML = `<tr>
+            <th scope="row">Total</th>
+            <td><a class="matrix-foot-val" href="${matrixHref("", "ON")}">${ignitionCounts.ON.toLocaleString()} <span class="matrix-foot-pct">${pct(ignitionCounts.ON, totalDevices)}%</span></a></td>
+            <td><a class="matrix-foot-val" href="${matrixHref("", "OFF")}">${ignitionCounts.OFF.toLocaleString()} <span class="matrix-foot-pct">${pct(ignitionCounts.OFF, totalDevices)}%</span></a></td>
+            <td><a class="matrix-total" href="/devices.html">${totalDevices.toLocaleString()}</a></td>
+          </tr>`;
 
           upsertChart(
             "stalePie",
@@ -180,11 +569,11 @@
           );
 
           upsertChart(
-            "delayPie",
+            "ignitionPie",
             pieConfig(
-              DELAY_CATEGORIES.map((c) => c.key),
-              DELAY_CATEGORIES.map((c) => onlineDelayCounts[c.key]),
-              DELAY_CATEGORIES.map((c) => c.color),
+              ["ON", "OFF", "Unknown"],
+              [ignitionCounts.ON, ignitionCounts.OFF, ignitionCounts.UNKNOWN],
+              ["#059669", "#dc2626", "#94a3b8"],
               { legendStats: true },
             ),
           );
@@ -198,8 +587,8 @@
                 <td>${i + 1}</td>
                 <td>${esc(d.device_name || "-")}</td>
                 <td class="mono">${esc(d.device_id)}</td>
-                <td>${formatStaleness(d.age)}</td>
-                <td>${badge(d.staleCat)}</td>
+                <td>${renderIgnition(d.ign)}</td>
+                <td>${formatStaleness(d.age)} ${badge(d.staleCat)}</td>
                 <td><a class="btn-primary" href="${detailHref(d.device_id, d.device_name)}">Details</a></td>
               </tr>`,
               )

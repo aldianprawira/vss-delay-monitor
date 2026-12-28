@@ -16,19 +16,24 @@ const {
   isDatabaseReachable,
 } = require("./db");
 const {
-  getOrGenerateDailySummary,
-  getMonthlySummary,
-} = require("./dailySummary");
+  getOrGenerateDailyDowntime,
+  getMonthlyDowntime,
+} = require("./dailyDowntime");
+const { getFleetTrend } = require("./fleetTrend");
 const {
   renderDailyEmailPreview,
   sendDailySummaryEmail,
 } = require("./dailyEmail");
-const { DELAY_CATEGORIES } = require("../public/format");
 const {
   ingest,
   trafficCumulative,
   getBufferSize,
 } = require("./state");
+
+const DEVICES_CACHE_TTL_MS = 2500;
+let devicesCache = null;
+let devicesCacheAt = 0;
+let devicesInFlight = null;
 
 const router = express.Router();
 
@@ -72,35 +77,6 @@ function getTimeWindow(req) {
   const to = new Date();
   const from = new Date(to.getTime() - minutes * 60000);
   return { from, to };
-}
-
-// Build SQL CASE branches directly from public/format.js so category changes apply across backend queries automatically.
-function buildCategorySql(columnExpr = "delay_ms") {
-  const escapeSqlLiteral = (str) => String(str).replace(/'/g, "''");
-  const branches = DELAY_CATEGORIES.slice(0, -1).map(
-    (c) =>
-      `WHEN ABS(${columnExpr}) < ${Number(c.max)} THEN '${escapeSqlLiteral(c.key)}'`,
-  );
-  const fallback = escapeSqlLiteral(
-    DELAY_CATEGORIES[DELAY_CATEGORIES.length - 1].key,
-  );
-  return `CASE ${branches.join(" ")} ELSE '${fallback}' END`;
-}
-
-const CATEGORY_SQL = buildCategorySql("delay_ms");
-const CATEGORY_ORDER = DELAY_CATEGORIES.map((c) => c.key);
-
-function fillCategoryCounts(rows) {
-  const countsByCategory = Object.fromEntries(
-    CATEGORY_ORDER.map((category) => [category, 0]),
-  );
-  for (const row of rows) {
-    countsByCategory[row.category] = Number(row.count);
-  }
-  return CATEGORY_ORDER.map((category) => ({
-    category,
-    count: countsByCategory[category],
-  }));
 }
 
 function computeHealth(dbReachable) {
@@ -178,16 +154,44 @@ router.get(
 router.get(
   "/api/devices",
   asyncHandler(async (req, res) => {
-    const { rows } = await apiPool.query(`
-      SELECT DISTINCT ON (COALESCE(device_name, device_id)) *
-      FROM device_latest_state
-      ORDER BY COALESCE(device_name, device_id),
-               last_received DESC,
-               last_dtu DESC
-    `);
-    // PostgreSQL requires ORDER BY to match DISTINCT ON, so re-sort by highest delay in memory for the UI.
-    rows.sort((a, b) => Number(b.delay_ms) - Number(a.delay_ms));
-    res.json(rows);
+    const now = Date.now();
+    if (devicesCache && now - devicesCacheAt < DEVICES_CACHE_TTL_MS) {
+      return res.json(devicesCache);
+    }
+    if (!devicesInFlight) {
+      devicesInFlight = apiPool
+        .query(`
+          SELECT DISTINCT ON (COALESCE(device_name, device_id)) *
+          FROM device_latest_state
+          ORDER BY COALESCE(device_name, device_id),
+                   last_received DESC,
+                   last_dtu DESC
+        `)
+        .then(({ rows }) => {
+          rows.sort((a, b) => Number(b.delay_ms) - Number(a.delay_ms));
+          devicesCache = rows;
+          devicesCacheAt = Date.now();
+          return rows;
+        })
+        .finally(() => {
+          devicesInFlight = null;
+        });
+    }
+    res.json(await devicesInFlight);
+  }),
+);
+
+router.get(
+  "/api/devices/:id/state",
+  asyncHandler(async (req, res) => {
+    const { rows } = await apiPool.query(
+      `SELECT device_id, device_name, last_dtu, last_received, ignition, has_location
+       FROM device_latest_state
+       WHERE device_id = $1
+       LIMIT 1`,
+      [req.params.id],
+    );
+    res.json(rows[0] || null);
   }),
 );
 
@@ -196,10 +200,15 @@ router.get(
   asyncHandler(async (req, res) => {
     const { from, to } = getTimeWindow(req);
     const { rows } = await apiPool.query(
-      `SELECT dtu, received_at, delay_ms
+      `SELECT dtu, received_at, ignition, has_location
        FROM device_delay_history
-       WHERE device_id = $1 AND received_at >= $2 AND received_at <= $3
-       ORDER BY received_at ASC`,
+       WHERE device_id = $1
+         AND dtu >= $2
+         AND dtu <= $3
+         -- Keep received_at bounded so PostgreSQL prunes irrelevant partitions.
+         AND received_at >= $2::timestamptz - interval '1 hour'
+         AND received_at <= $3::timestamptz + interval '1 day'
+       ORDER BY dtu ASC, received_at ASC`,
       [req.params.id, from, to],
     );
     res.json(rows);
@@ -207,28 +216,11 @@ router.get(
 );
 
 router.get(
-  "/api/devices/:id/stats",
+  "/api/fleet/trend",
   asyncHandler(async (req, res) => {
-    const { from, to } = getTimeWindow(req);
-    const [agg, catRows] = await Promise.all([
-      apiPool.query(
-        `SELECT COALESCE(MAX(delay_ms), 0) AS max_delay,
-                COALESCE(AVG(delay_ms), 0) AS avg_delay,
-                COUNT(*) AS total_count
-         FROM device_delay_history
-         WHERE device_id = $1 AND received_at >= $2 AND received_at <= $3`,
-        [req.params.id, from, to],
-      ),
-      apiPool.query(
-        `SELECT ${CATEGORY_SQL} AS category, COUNT(*) AS count
-         FROM device_delay_history
-         WHERE device_id = $1 AND received_at >= $2 AND received_at <= $3
-         GROUP BY category`,
-        [req.params.id, from, to],
-      ),
-    ]);
-
-    res.json({ ...agg.rows[0], categories: fillCategoryCounts(catRows.rows) });
+    const range = req.query.range === "7d" ? "7d" : "24h";
+    const rows = await getFleetTrend(range);
+    res.json({ range, points: rows });
   }),
 );
 
@@ -284,7 +276,7 @@ router.get(
 );
 
 router.get(
-  "/api/summary",
+  "/api/daily-downtime",
   asyncHandler(async (req, res) => {
     const defaultDate = dayjs()
       .tz(DEVICE_TZ)
@@ -297,7 +289,7 @@ router.get(
         .json({ error: "Invalid date format; expected YYYY-MM-DD." });
     }
 
-    const data = await getOrGenerateDailySummary(date, {
+    const data = await getOrGenerateDailyDowntime(date, {
       cancelOnCloseRes: res,
     });
     res.json(data);
@@ -305,12 +297,9 @@ router.get(
 );
 
 router.get(
-  "/api/monthly-summary",
+  "/api/monthly-downtime",
   asyncHandler(async (req, res) => {
-    const defaultMonth = dayjs()
-      .tz(DEVICE_TZ)
-      .subtract(1, "day")
-      .format("YYYY-MM");
+    const defaultMonth = dayjs().tz(DEVICE_TZ).format("YYYY-MM");
     const month = String(req.query.month || defaultMonth);
     if (!/^\d{4}-\d{2}$/.test(month)) {
       return res
@@ -318,9 +307,7 @@ router.get(
         .json({ error: "Invalid month format; expected YYYY-MM." });
     }
 
-    const data = await getMonthlySummary(month, {
-      cancelOnCloseRes: res,
-    });
+    const data = await getMonthlyDowntime(month);
     res.json(data);
   }),
 );

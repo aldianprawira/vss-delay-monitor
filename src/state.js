@@ -1,9 +1,14 @@
 const { MAX_BUFFER_RECORDS, STATS_LOG_INTERVAL_MS } = require("./config");
+const { createLogger, createThrottledLogger } = require("./logger");
+
+const log = createLogger("state");
+const logDropWarn = createThrottledLogger(log.warn, 10000);
 
 let buffer = [];
 let trafficCounter = {};
 const trafficCumulative = {};
 const stats = { written: 0, invalid: 0, rejected: 0, dropped: 0 };
+const invalidReasons = {};
 
 const ingest = {
   wsState: "connecting",
@@ -18,6 +23,11 @@ const ingest = {
   lastFlushError: null,
 };
 
+function recordInvalid(reason = "unknown") {
+  stats.invalid++;
+  invalidReasons[reason] = (invalidReasons[reason] || 0) + 1;
+}
+
 function enforceBufferLimit() {
   if (buffer.length <= MAX_BUFFER_RECORDS) return;
   // Drop an extra 10% headroom to avoid slicing the array on every incoming message during an outage.
@@ -25,6 +35,9 @@ function enforceBufferLimit() {
     buffer.length - MAX_BUFFER_RECORDS + Math.floor(MAX_BUFFER_RECORDS * 0.1);
   buffer.splice(0, excess);
   stats.dropped += excess;
+  logDropWarn(
+    `Buffer overflow (max=${MAX_BUFFER_RECORDS}): dropped ${excess} oldest records (buffer=${buffer.length})`,
+  );
 }
 
 function enqueueRecord(record) {
@@ -67,13 +80,18 @@ function restoreTrafficCounter(snapshot) {
 
 function startStatsLogger() {
   setInterval(() => {
-    console.log(
-      `📊 1m stats: written=${stats.written} invalid=${stats.invalid} rejected=${stats.rejected} dropped=${stats.dropped} buffer=${buffer.length}`,
+    const reasons = Object.entries(invalidReasons)
+      .map(([k, v]) => `${k}=${v}`)
+      .join(",");
+    const reasonSuffix = reasons ? ` (${reasons})` : "";
+    log.info(
+      `1m stats: written=${stats.written} invalid=${stats.invalid}${reasonSuffix} rejected=${stats.rejected} dropped=${stats.dropped} buffer=${buffer.length}`,
     );
     stats.written = 0;
     stats.invalid = 0;
     stats.rejected = 0;
     stats.dropped = 0;
+    for (const key of Object.keys(invalidReasons)) delete invalidReasons[key];
   }, STATS_LOG_INTERVAL_MS);
 }
 
@@ -81,6 +99,7 @@ module.exports = {
   stats,
   ingest,
   trafficCumulative,
+  recordInvalid,
   enqueueRecord,
   requeueRecords,
   drainBuffer,

@@ -35,9 +35,14 @@ const {
 const {
   stats,
   ingest,
+  recordInvalid,
   enqueueRecord,
   incrementTraffic,
 } = require("./state");
+const { createLogger, createThrottledLogger } = require("./logger");
+
+const log = createLogger("ingestor");
+const logMsgError = createThrottledLogger(log.error, 15000);
 
 const proxyDispatcher = PROXY_URL ? new ProxyAgent(PROXY_URL) : undefined;
 const proxyWsAgent = PROXY_URL ? new HttpsProxyAgent(PROXY_URL) : undefined;
@@ -71,10 +76,10 @@ function loadAuthCache() {
     }
     if (raw?.token && raw?.pid) {
       cachedAuth = { token: raw.token, pid: raw.pid };
-      console.log("🔑 Loaded cached WebSocket auth credentials from disk.");
+      log.info("Loaded cached WebSocket auth credentials from disk.");
     }
   } catch (err) {
-    console.warn("⚠️ Failed to read auth cache:", err.message);
+    log.warn("Failed to read auth cache:", err.message);
   }
 }
 
@@ -87,7 +92,7 @@ function saveAuthCache() {
     };
     fs.writeFileSync(AUTH_CACHE_PATH, JSON.stringify(payload, null, 2), "utf8");
   } catch (err) {
-    console.warn("⚠️ Failed to write auth cache:", err.message);
+    log.warn("Failed to write auth cache:", err.message);
   }
 }
 
@@ -129,7 +134,7 @@ async function login() {
   if (!token || !pid) {
     throw new Error("Missing token or pid in successful login response.");
   }
-  console.log("🔑 Login successful, token and pid acquired.");
+  log.info("Login successful, token and pid acquired.");
   return { token, pid };
 }
 
@@ -169,13 +174,39 @@ function getReconnectDelayMs() {
   return Math.round(base * (0.8 + Math.random() * 0.4));
 }
 
+function parseIgnition(rawKey) {
+  if (rawKey === undefined || rawKey === null || rawKey === "") return null;
+  if (rawKey === true || Number(rawKey) === 1) return 1;
+  if (rawKey === false || Number(rawKey) === 0) return 0;
+  return null;
+}
+
+function parseHasLocation(location) {
+  const rawLat = location?.latitude;
+  const rawLon = location?.longitude;
+  if (rawLat === undefined || rawLat === null || String(rawLat).trim() === "") {
+    return 0;
+  }
+  if (rawLon === undefined || rawLon === null || String(rawLon).trim() === "") {
+    return 0;
+  }
+
+  const lat = Number(rawLat);
+  const lon = Number(rawLon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return 0;
+  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return 0;
+  if (lat === 0 && lon === 0) return 0;
+
+  return 1;
+}
+
 function parseDeviceMessage(payload, receivedAt) {
   if (
     payload.deviceID === undefined ||
     payload.deviceID === null ||
     payload.deviceID === ""
   ) {
-    return null;
+    return { error: "deviceId" };
   }
   // Reject missing dtu explicitly because dayjs.tz(undefined) defaults to the current time, producing a false 0ms delay.
   if (
@@ -183,24 +214,25 @@ function parseDeviceMessage(payload, receivedAt) {
     payload.dtu === null ||
     payload.dtu === ""
   ) {
-    return null;
+    return { error: "dtu" };
   }
 
   let dtuEpoch;
   try {
     dtuEpoch = dayjs.tz(payload.dtu, DEVICE_TZ).valueOf();
   } catch (_) {
-    return null;
+    return { error: "dtu" };
   }
-  if (!Number.isFinite(dtuEpoch)) return null;
+  if (!Number.isFinite(dtuEpoch)) return { error: "dtu" };
 
   return {
     deviceId: String(payload.deviceID),
     deviceName: payload.ext?.deviceName || null,
-    nodeId: payload.nodeID ?? null,
     dtu: new Date(dtuEpoch),
     receivedAt: new Date(receivedAt),
     delayMs: receivedAt - dtuEpoch,
+    ignition: parseIgnition(payload.basic?.key),
+    hasLocation: parseHasLocation(payload.location),
   };
 }
 
@@ -212,11 +244,11 @@ function handleMessage(raw, ws, connectionState) {
   try {
     msg = JSON.parse(raw);
   } catch (_) {
-    stats.invalid++;
+    recordInvalid("json");
     return;
   }
   if (!msg || typeof msg !== "object") {
-    stats.invalid++;
+    recordInvalid("shape");
     return;
   }
 
@@ -226,9 +258,10 @@ function handleMessage(raw, ws, connectionState) {
     if (msg.action === ACTION_AUTH) {
       if (msg.status === "success") {
         connectionState.authOk = true;
+        log.info("WebSocket authentication succeeded.");
       } else if (msg.status) {
-        console.log(
-          "⚠️ WebSocket authentication rejected; clearing token and re-authenticating.",
+        log.warn(
+          `WebSocket authentication rejected (status=${msg.status}); clearing token and re-authenticating.`,
         );
         ingest.lastError = `auth rejected: ${msg.status}`;
         clearAuthCache();
@@ -242,12 +275,15 @@ function handleMessage(raw, ws, connectionState) {
   }
 
   ingest.lastDataAt = receivedAt;
-  connectionState.gotData = true;
+  if (!connectionState.gotData) {
+    connectionState.gotData = true;
+    log.info("First data packet received (stream active).");
+  }
   if (!msg.payload) return;
 
   const record = parseDeviceMessage(msg.payload, receivedAt);
-  if (!record) {
-    stats.invalid++;
+  if (!record || record.error) {
+    recordInvalid(record?.error || "parseError");
     return;
   }
   enqueueRecord(record);
@@ -263,8 +299,8 @@ async function connectWebSocket() {
     ingest.wsState = "disconnected";
     if (err.cooldownMs) {
       ingest.lastError = `login cooldown (${Math.ceil(err.cooldownMs / 1000)}s remaining)`;
-      console.log(
-        `⏳ Login cooldown active. Waiting ${Math.ceil(err.cooldownMs / 1000)}s before re-authenticating...`,
+      log.info(
+        `Login cooldown active. Waiting ${Math.ceil(err.cooldownMs / 1000)}s before re-authenticating...`,
       );
       setTimeout(startIngestor, err.cooldownMs);
       return;
@@ -272,8 +308,8 @@ async function connectWebSocket() {
     consecutiveFailures++;
     ingest.lastError = `login failed: ${err.message}`;
     const delay = LOGIN_COOLDOWN_MS;
-    console.error(
-      `❌ Login failed: ${err.message}. Retrying in ${Math.round(delay / 1000)}s...`,
+    log.error(
+      `Login failed: ${err.message}. Retrying in ${Math.round(delay / 1000)}s...`,
     );
     setTimeout(startIngestor, delay);
     return;
@@ -289,7 +325,7 @@ async function connectWebSocket() {
   let appHeartbeatTimer = null;
 
   ws.on("open", () => {
-    console.log("✅ Connected to WebSocket, sending authentication...");
+    log.info("Connected to WebSocket, sending authentication...");
     ingest.wsState = "connected";
     ingest.connectedAt = Date.now();
     lastActivityAt = Date.now();
@@ -312,7 +348,7 @@ async function connectWebSocket() {
         try {
           activeAuth = await getAuthCredentials();
         } catch (err) {
-          console.warn("⚠️ Proactive token refresh failed:", err.message);
+          log.warn("Proactive token refresh failed:", err.message);
         }
       }
       if (ws.readyState !== WebSocket.OPEN) return;
@@ -333,8 +369,8 @@ async function connectWebSocket() {
       const now = Date.now();
 
       if (now - lastActivityAt > WS_ACTIVITY_TIMEOUT_MS) {
-        console.error(
-          `⚠️ No WebSocket activity for ${Math.round((now - lastActivityAt) / 1000)}s; terminating connection.`,
+        log.error(
+          `No WebSocket activity for ${Math.round((now - lastActivityAt) / 1000)}s; terminating connection.`,
         );
         ingest.lastError = "watchdog: connection unresponsive";
         ws.terminate();
@@ -347,8 +383,8 @@ async function connectWebSocket() {
           ingest.lastDataAt || 0,
         );
         if (now - lastDataOrConnect > WS_DATA_SILENCE_RECONNECT_MS) {
-          console.error(
-            `⚠️ No data received for ${Math.round((now - lastDataOrConnect) / 1000)}s on active connection; reconnecting.`,
+          log.error(
+            `No data received for ${Math.round((now - lastDataOrConnect) / 1000)}s on active connection; reconnecting.`,
           );
           ingest.lastError = "watchdog: data stream stalled";
           ws.terminate();
@@ -371,14 +407,18 @@ async function connectWebSocket() {
     try {
       handleMessage(raw, ws, connectionState);
     } catch (err) {
-      stats.invalid++;
-      console.error("❌ Failed to process WebSocket message:", err.message);
+      recordInvalid("parseError");
+      logMsgError("Failed to process WebSocket message:", err.message);
     }
   });
 
-  ws.on("close", (code) => {
+  ws.on("close", (code, reason) => {
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     if (appHeartbeatTimer) clearInterval(appHeartbeatTimer);
+    const uptimeSec = ingest.connectedAt
+      ? Math.round((Date.now() - ingest.connectedAt) / 1000)
+      : 0;
+    const reasonText = reason ? reason.toString().trim() : "";
     ingest.wsState = "disconnected";
     ingest.lastCloseAt = Date.now();
     ingest.reconnects++;
@@ -392,23 +432,24 @@ async function connectWebSocket() {
     }
 
     const delay = getReconnectDelayMs();
-    console.log(
+    const meta = `code=${code}${reasonText ? ` reason="${reasonText}"` : ""} uptime=${uptimeSec}s`;
+    log.warn(
       delay === 0
-        ? `⚠️ WebSocket disconnected (code ${code}), reconnecting immediately...`
-        : `⚠️ WebSocket disconnected (code ${code}), reconnecting in ${Math.round(delay / 1000)}s...`,
+        ? `WebSocket disconnected (${meta}), reconnecting immediately...`
+        : `WebSocket disconnected (${meta}), reconnecting in ${Math.round(delay / 1000)}s...`,
     );
     setTimeout(startIngestor, delay);
   });
 
   ws.on("error", (err) => {
     ingest.lastError = `ws error: ${err.message}`;
-    console.error("WS error:", err.message);
+    log.error("WS error:", err.message);
   });
 }
 
 function startIngestor() {
   connectWebSocket().catch((err) => {
-    console.error("❌ connectWebSocket error:", err.message);
+    log.error("connectWebSocket error:", err.message);
     ingest.wsState = "disconnected";
     ingest.lastError = `connect error: ${err.message}`;
     consecutiveFailures++;

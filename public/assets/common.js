@@ -2,8 +2,8 @@ const NAV = [
   { href: "/index.html", key: "index", label: "Overview" },
   { href: "/traffic.html", key: "traffic", label: "Traffic" },
   { href: "/devices.html", key: "devices", label: "Live Monitoring" },
-  { href: "/summary.html", key: "summary", label: "Daily Summary" },
-  { href: "/monthly.html", key: "monthly", label: "Monthly Summary" },
+  { href: "/daily-downtime.html", key: "downtime", label: "Daily Downtime" },
+  { href: "/monthly-downtime.html", key: "monthlyDowntime", label: "Monthly Downtime" },
 ];
 
 const THEME_STORAGE_KEY = "vss_theme";
@@ -96,7 +96,7 @@ if (document.head && !document.getElementById("vssFonts")) {
   fontLink.id = "vssFonts";
   fontLink.rel = "stylesheet";
   fontLink.href =
-    "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap";
+    "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap";
   fontLink.media = "print";
   fontLink.onload = () => {
     fontLink.media = "all";
@@ -135,6 +135,34 @@ function inferTone(cat) {
 function badge(cat) {
   const tone = inferTone(cat);
   return `<span class="badge badge-${esc(tone)}">${esc(cat.key)}</span>`;
+}
+
+function formatSec(sec) {
+  if (sec === null || sec === undefined || !Number.isFinite(Number(sec))) {
+    return "-";
+  }
+  const s = Math.max(0, Math.round(Number(sec)));
+  return s === 0 ? "0s" : formatDelay(s * 1000);
+}
+
+function formatKpiDuration(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  if (s < 3600) return formatSec(s);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return `${h.toLocaleString()}h${m > 0 ? ` ${m}m` : ""}`;
+}
+
+function renderIgnitionBadge(v) {
+  if (v === 1 || v === "1") return badge({ key: "ON", tone: "ok" });
+  if (v === 0 || v === "0") return badge({ key: "OFF", tone: "err" });
+  return "-";
+}
+
+function renderLocationBadge(v) {
+  if (v === 1 || v === "1") return badge({ key: "VALID", tone: "ok" });
+  if (v === 0 || v === "0") return badge({ key: "INVALID", tone: "warn" });
+  return "-";
 }
 
 let shellBuilt = false;
@@ -574,8 +602,21 @@ function lineConfig(labels, datasets, extra = {}, gapMs) {
 const kpi = (label, value, hint = "", tone = "primary") =>
   `<div class="card kpi" data-tone="${esc(tone)}"><h3>${esc(label)}</h3><div class="value">${value}</div><div class="hint">${hint}</div></div>`;
 
-const detailHref = (id, name) =>
-  `/device.html?id=${encodeURIComponent(id)}&name=${encodeURIComponent(name || "")}`;
+const detailHref = (id, name, range = null) => {
+  const qs = new URLSearchParams({
+    id: String(id ?? ""),
+    name: String(name || ""),
+  });
+  if (range?.from && range?.to) {
+    qs.set("from", range.from);
+    qs.set("to", range.to);
+  }
+  const back = `${location.pathname}${location.search}`;
+  if (back && back.startsWith("/") && !back.startsWith("//") && location.pathname !== "/device.html") {
+    qs.set("back", back);
+  }
+  return `/device.html?${qs.toString()}`;
+};
 
 const NICE_DELAY_STEPS = [
   1e3, 2e3, 5e3, 10e3, 15e3, 30e3, 60e3, 120e3, 300e3, 600e3, 900e3, 1800e3,
@@ -951,7 +992,7 @@ function saveRecentRange(fromStr, toStr) {
 
 function createTimeRangePicker(
   mountTarget,
-  { defaultKey = "1h", align = "right", onChange } = {},
+  { defaultKey = "1h", defaultFrom = null, defaultTo = null, align = "right", onChange } = {},
 ) {
   const container =
     typeof mountTarget === "string" ? $(mountTarget) : mountTarget;
@@ -963,17 +1004,28 @@ function createTimeRangePicker(
   let previousRange = null;
   let onCancelCallback = null;
 
-  try {
-    const saved = JSON.parse(sessionStorage.getItem(ACTIVE_RANGE_KEY) || "null");
-    if (
-      saved &&
-      parseTimeExpr(saved.fromRaw) !== null &&
-      parseTimeExpr(saved.toRaw) !== null
-    ) {
-      fromRaw = saved.fromRaw;
-      toRaw = saved.toRaw;
-    }
-  } catch (_) {}
+  const hasExplicitRange =
+    defaultFrom &&
+    defaultTo &&
+    parseTimeExpr(defaultFrom) !== null &&
+    parseTimeExpr(defaultTo) !== null;
+
+  if (hasExplicitRange) {
+    fromRaw = defaultFrom;
+    toRaw = defaultTo;
+  } else {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(ACTIVE_RANGE_KEY) || "null");
+      if (
+        saved &&
+        parseTimeExpr(saved.fromRaw) !== null &&
+        parseTimeExpr(saved.toRaw) !== null
+      ) {
+        fromRaw = saved.fromRaw;
+        toRaw = saved.toRaw;
+      }
+    } catch (_) {}
+  }
 
   const root = document.createElement("div");
   root.className = "trp";
@@ -1269,8 +1321,40 @@ function createTimeRangePicker(
 
   function shiftWindow(direction) {
     const { fromMs, toMs } = getWindow();
-    const step = Math.max(60000, Math.round((toMs - fromMs) / 2)) * direction;
     const now = Date.now();
+    const fromD = new Date(fromMs);
+    const toD = new Date(toMs);
+    const isStartOfDay =
+      fromD.getHours() === 0 &&
+      fromD.getMinutes() === 0 &&
+      fromD.getSeconds() === 0;
+    const isEndOfDay =
+      toD.getHours() === 23 &&
+      toD.getMinutes() === 59 &&
+      toD.getSeconds() >= 58;
+    const isSameDay =
+      fromD.getFullYear() === toD.getFullYear() &&
+      fromD.getMonth() === toD.getMonth() &&
+      fromD.getDate() === toD.getDate();
+
+    // Shift calendar-day selections (e.g. "Today" or a full day from Daily Downtime) by whole days.
+    if (
+      (fromRaw === "now/d" && toRaw === "now") ||
+      (isStartOfDay && isEndOfDay && isSameDay)
+    ) {
+      const target = new Date(fromD.getFullYear(), fromD.getMonth(), fromD.getDate() + direction);
+      const dayStart = new Date(target.getFullYear(), target.getMonth(), target.getDate(), 0, 0, 0);
+      const dayEnd = new Date(target.getFullYear(), target.getMonth(), target.getDate(), 23, 59, 59);
+      if (dayStart.getTime() > now) return;
+      applyRange(
+        formatDateTime(dayStart.getTime()),
+        formatDateTime(Math.min(dayEnd.getTime(), now)),
+        true,
+      );
+      return;
+    }
+
+    const step = Math.max(60000, Math.round((toMs - fromMs) / 2)) * direction;
     const nextTo = Math.min(now, toMs + step);
     const nextFrom = Math.min(nextTo - 60000, fromMs + step);
     applyRange(formatDateTime(nextFrom), formatDateTime(nextTo), true);
@@ -1311,7 +1395,7 @@ document.addEventListener("DOMContentLoaded", () => {
   if (window.Chart) {
     const tokens = getThemeChartTokens();
     Chart.defaults.font.family =
-      '"Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
+      '"Inter", system-ui, -apple-system, sans-serif';
     Chart.defaults.color = tokens.textColor;
   }
   document.dispatchEvent(new Event("shell-ready"));

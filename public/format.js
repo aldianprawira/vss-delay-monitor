@@ -5,9 +5,9 @@ const DELAY_CATEGORIES = [
 ];
 
 const STALENESS_CATEGORIES = [
-  { key: "ONLINE", min: 0, max: 3600000, color: "#059669", tone: "ok" },
-  { key: "WARNING", min: 3600000, max: 21600000, color: "#d97706", tone: "warn" },
-  { key: "OFFLINE", min: 21600000, max: Infinity, color: "#dc2626", tone: "err" },
+  { key: "< 1h", min: 0, max: 3600000, color: "#059669", tone: "ok" },
+  { key: "1-6h", min: 3600000, max: 21600000, color: "#d97706", tone: "warn" },
+  { key: "> 6h", min: 21600000, max: Infinity, color: "#dc2626", tone: "err" },
 ];
 
 // Suppress negative signs when sub-second values round down to 0 to prevent rendering "-0s".
@@ -71,6 +71,23 @@ function getStalenessCategory(ms) {
   );
 }
 
+// Pick human-friendly base-60 time steps so charts avoid awkward ticks like "16m 40s".
+function computeNiceTimeAxis(maxSec, targetSteps = 4) {
+  const safeMax = Math.max(Number(maxSec) || 0, 10);
+  const NICE_STEPS = [
+    10, 15, 30,
+    60, 120, 300, 600, 900, 1200, 1800,
+    3600, 7200, 10800, 14400, 21600, 43200, 86400,
+    172800, 259200, 432000, 864000,
+  ];
+  const rawStep = safeMax / Math.max(1, targetSteps);
+  const stepSize =
+    NICE_STEPS.find((s) => s >= rawStep) ||
+    Math.ceil(rawStep / 86400) * 86400;
+  const max = Math.ceil(safeMax / stepSize) * stepSize;
+  return { stepSize, max };
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     DELAY_CATEGORIES,
@@ -79,5 +96,6 @@ if (typeof module !== "undefined" && module.exports) {
     formatStaleness,
     getCategory,
     getStalenessCategory,
+    computeNiceTimeAxis,
   };
 }

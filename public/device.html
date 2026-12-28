@@ -10,67 +10,201 @@
       src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"
     ></script>
     <script src="/format.js"></script>
+    <script
+      async
+      src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"
+    ></script>
     <script src="/assets/common.js"></script>
+    <style>
+      .dev-status-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+      }
+      .dev-status-item {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 10px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
+        background: var(--surface);
+        font-size: 0.76rem;
+        color: var(--muted);
+      }
+      .dev-charts {
+        display: grid;
+        grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr);
+        gap: 16px;
+        margin-bottom: 16px;
+      }
+      @media (max-width: 1024px) {
+        .dev-charts {
+          grid-template-columns: 1fr;
+        }
+      }
+      .strip-legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 14px;
+        font-size: 0.75rem;
+        color: var(--muted);
+        margin-bottom: 10px;
+      }
+      .strip-legend span {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .strip-swatch {
+        width: 11px;
+        height: 11px;
+        border-radius: 3px;
+        display: inline-block;
+      }
+      .strip-track {
+        position: relative;
+        width: 100%;
+        height: 36px;
+        border-radius: var(--radius-md);
+        background: var(--surface-subtle);
+        border: 1px solid var(--border);
+        overflow: hidden;
+      }
+      .strip-seg {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+      }
+      .strip-seg-on {
+        background: #059669;
+      }
+      .strip-seg-off {
+        background: #cbd5e1;
+      }
+      :root[data-theme="dark"] .strip-seg-off {
+        background: #475569;
+      }
+      .strip-seg-dt {
+        background: #dc2626;
+        min-width: 3px;
+        z-index: 2;
+      }
+      .strip-axis {
+        display: flex;
+        justify-content: space-between;
+        margin-top: 6px;
+        font-family: var(--font-mono);
+        font-size: 0.7rem;
+        color: var(--muted);
+      }
+    </style>
   </head>
   <body data-page="devices" data-title="Device Details" data-sub="Loading…">
     <main class="content">
       <div class="toolbar">
-        <a href="/devices.html" class="btn-primary"
+        <a id="backBtn" href="/devices.html" class="btn-primary"
           >&larr; Back to Live Monitoring</a
         >
+        <div class="dev-status-bar" id="liveStatus"></div>
       </div>
 
       <div class="grid kpis" id="kpis"></div>
 
-      <div class="grid two">
+      <div class="card" style="margin-bottom: 16px">
+        <h3>Status timeline strip (real time scale)</h3>
+        <div class="strip-legend">
+          <span><i class="strip-swatch" style="background:#059669"></i>Ignition ON (normal)</span>
+          <span><i class="strip-swatch" style="background:#dc2626"></i>Downtime (gap &gt; 5s)</span>
+          <span><i class="strip-swatch" style="background:#cbd5e1"></i>Ignition OFF</span>
+          <span><i class="strip-swatch" style="background:var(--surface-subtle);border:1px solid var(--border)"></i>No data</span>
+        </div>
+        <div class="strip-track" id="stripTrack"></div>
+        <div class="strip-axis" id="stripAxis"></div>
+      </div>
+
+      <div class="dev-charts">
         <div class="card">
-          <h3>Delay category distribution</h3>
-          <div class="chart-box"><canvas id="pie"></canvas></div>
+          <h3 id="bucketChartTitle">Downtime per hour</h3>
+          <div class="chart-box"><canvas id="bucketChart"></canvas></div>
         </div>
         <div class="card">
-          <h3>Delay history</h3>
-          <div class="chart-box"><canvas id="history"></canvas></div>
-          <div id="sampleNote" class="kpi"><div class="hint"></div></div>
+          <h3>Location quality</h3>
+          <div class="chart-box"><canvas id="locPie"></canvas></div>
         </div>
       </div>
 
       <div class="card">
         <div class="toolbar" style="margin-bottom: 12px">
-          <h3 id="eventsTitle" style="margin: 0">Events in selected range</h3>
+          <div class="dev-tabs" role="tablist" aria-label="Device events view">
+            <button
+              type="button"
+              class="dev-tab active"
+              role="tab"
+              aria-selected="true"
+              data-tab="incidents"
+            >
+              Incidents<span class="dev-tab-count" id="tabIncCount">0</span>
+            </button>
+            <button
+              type="button"
+              class="dev-tab"
+              role="tab"
+              aria-selected="false"
+              data-tab="events"
+            >
+              All Events<span class="dev-tab-count" id="tabEvtCount">0</span>
+            </button>
+          </div>
           <span class="spacer"></span>
-          <span id="eventsCount" class="pill"></span>
-          <label
-            for="eventLimit"
-            style="
-              display: inline-flex;
-              align-items: center;
-              gap: 8px;
-              font-size: 0.8rem;
-              color: var(--muted);
-            "
-          >
-            Show
-            <select id="eventLimit">
-              <option value="25">25 rows</option>
-              <option value="50" selected>50 rows</option>
-              <option value="100">100 rows</option>
-              <option value="250">250 rows</option>
-              <option value="500">500 rows</option>
-              <option value="0">All rows</option>
-            </select>
-          </label>
+          <select id="eventFilter" style="display: none">
+            <option value="all">All events</option>
+            <option value="incidents">Incidents only (&gt;5s)</option>
+            <option value="ign_on">Ignition ON</option>
+            <option value="no_gps">No GPS (invalid)</option>
+          </select>
+          <select id="eventLimit" style="display: none">
+            <option value="50" selected>50 rows</option>
+            <option value="100">100 rows</option>
+            <option value="250">250 rows</option>
+            <option value="500">500 rows</option>
+            <option value="0">All rows</option>
+          </select>
+          <span id="tableCount" class="pill"></span>
+          <button id="exportBtn" type="button" class="btn-primary" disabled>
+            Export Excel
+          </button>
         </div>
-        <div class="table-wrap">
+
+        <div class="table-wrap" id="incidentsWrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">From DTU</th>
+                <th scope="col">To DTU</th>
+                <th scope="col">Gap</th>
+                <th scope="col">Downtime</th>
+                <th scope="col">Received At</th>
+              </tr>
+            </thead>
+            <tbody id="incidentsBody"></tbody>
+          </table>
+        </div>
+
+        <div class="table-wrap" id="eventsWrap" style="display: none">
           <table>
             <thead>
               <tr>
                 <th scope="col">Received At</th>
                 <th scope="col">DTU</th>
-                <th scope="col">Delay</th>
-                <th scope="col">Category</th>
+                <th scope="col">Ignition</th>
+                <th scope="col">Location</th>
+                <th scope="col">Gap</th>
+                <th scope="col">Downtime</th>
               </tr>
             </thead>
-            <tbody id="events"></tbody>
+            <tbody id="eventsBody"></tbody>
           </table>
         </div>
       </div>
@@ -80,29 +214,277 @@
       const params = new URLSearchParams(location.search);
       const deviceId = params.get("id");
       const deviceNameParam = params.get("name") || deviceId;
+      const TJ_INTERVAL_SEC = 5;
       const MAX_POINTS = 1000;
-      let currentHistory = [];
 
-      // Retain the maximum delay per bucket when downsampling so transient spikes remain visible in 24h views.
-      function downsample(rows) {
-        if (rows.length <= MAX_POINTS) return { rows, sampled: false };
-        const step = Math.ceil(rows.length / MAX_POINTS);
-        const out = [];
-        for (let i = 0; i < rows.length; i += step) {
-          const chunk = rows.slice(i, i + step);
-          out.push(
-            chunk.reduce((m, r) =>
-              Number(r.delay_ms) > Number(m.delay_ms) ? r : m,
-            ),
-          );
+      let activeTab = "incidents";
+      let enrichedEvents = [];
+      let incidentRows = [];
+
+      const formatTimeLabel = (ms) => {
+        const d = new Date(ms);
+        const pad = (n) => String(n).padStart(2, "0");
+        return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      };
+
+      const isOn = (v) => v === 1 || v === "1";
+      const isOff = (v) => v === 0 || v === "0";
+
+      // Mirror src/dailyDowntime.js exactly: ORDER BY dtu ASC, received_at ASC, LAG only over has_location = 1 rows,
+      // and count gap > 5s only when prev_ignition = 1 AND curr_ignition = 1.
+      function analyzeHistory(rows) {
+        const sortedRows = [...rows].sort((a, b) => {
+          const dtuDiff = new Date(a.dtu).getTime() - new Date(b.dtu).getTime();
+          if (dtuDiff !== 0) return dtuDiff;
+          return new Date(a.received_at).getTime() - new Date(b.received_at).getTime();
+        });
+
+        let prevValid = null;
+        let totalDowntimeSec = 0;
+        let maxGapSec = 0;
+        let validLocCount = 0;
+        let invalidLocCount = 0;
+        let unknownLocCount = 0;
+
+        const incidents = [];
+        const events = sortedRows.map((r) => {
+          const dtuMs = new Date(r.dtu).getTime();
+          const recMs = new Date(r.received_at).getTime();
+          const hasLoc = isOn(r.has_location);
+          const noLoc = isOff(r.has_location);
+
+          if (hasLoc) validLocCount++;
+          else if (noLoc) invalidLocCount++;
+          else unknownLocCount++;
+
+          let gapSec = null;
+          let downtimeSec = 0;
+          let isIncident = false;
+          let fromDtuMs = null;
+
+          // Reset session on any non-ON row even when has_location = 0 so parking in low-GPS areas
+          // is never counted as downtime.
+          if (!isOn(r.ignition)) {
+            prevValid = null;
+          } else if (hasLoc) {
+            if (prevValid && isOn(prevValid.ignition)) {
+              const rawGap = (dtuMs - prevValid.dtuMs) / 1000;
+              gapSec = rawGap;
+              downtimeSec = Math.max(0, rawGap - TJ_INTERVAL_SEC);
+              isIncident = rawGap > TJ_INTERVAL_SEC;
+              if (rawGap > maxGapSec) maxGapSec = rawGap;
+              totalDowntimeSec += downtimeSec;
+
+              if (isIncident) {
+                fromDtuMs = prevValid.dtuMs;
+                incidents.push({
+                  fromDtuMs,
+                  toDtuMs: dtuMs,
+                  receivedMs: recMs,
+                  gapSec: Math.round(rawGap),
+                  downtimeSec: Math.round(downtimeSec),
+                });
+              }
+            }
+            prevValid = { dtuMs, ignition: r.ignition };
+          }
+
+          return {
+            recMs,
+            dtuMs,
+            ignition: r.ignition,
+            hasLocation: r.has_location,
+            gapSec,
+            downtimeSec,
+            isIncident,
+          };
+        });
+
+        return {
+          events,
+          incidents,
+          summary: {
+            totalEvents: rows.length,
+            totalDowntimeSec: Math.round(totalDowntimeSec),
+            incidentCount: incidents.length,
+            maxGapSec: Math.round(maxGapSec),
+            validLocCount,
+            invalidLocCount,
+            unknownLocCount,
+          },
+        };
+      }
+
+      function getBucketSizeMs(rangeMs) {
+        const hour = 3600 * 1000;
+        if (rangeMs <= 2 * hour) return { sizeMs: 5 * 60 * 1000, title: "Downtime per 5 minutes" };
+        if (rangeMs <= 12 * hour) return { sizeMs: 15 * 60 * 1000, title: "Downtime per 15 minutes" };
+        if (rangeMs <= 48 * hour) return { sizeMs: hour, title: "Downtime per hour" };
+        return { sizeMs: 24 * hour, title: "Downtime per day" };
+      }
+
+      function buildBucketBarChart(incidents, win) {
+        const tokens = getThemeChartTokens();
+        const fromMs = win.fromMs;
+        const toMs = win.toMs;
+        const rangeMs = Math.max(toMs - fromMs, 60000);
+        const { sizeMs, title } = getBucketSizeMs(rangeMs);
+
+        const startBucket = Math.floor(fromMs / sizeMs) * sizeMs;
+        const endBucket = Math.floor(toMs / sizeMs) * sizeMs;
+        const buckets = new Map();
+        for (let b = startBucket; b <= endBucket; b += sizeMs) {
+          buckets.set(b, 0);
         }
-        return { rows: out, sampled: true, step };
+
+        // Distribute each incident proportionally across overlapped buckets for accurate hourly totals.
+        for (const inc of incidents) {
+          const spanMs = Math.max(inc.toDtuMs - inc.fromDtuMs, 1);
+          const firstB = Math.floor(inc.fromDtuMs / sizeMs) * sizeMs;
+          const lastB = Math.floor(inc.toDtuMs / sizeMs) * sizeMs;
+          for (let b = firstB; b <= lastB; b += sizeMs) {
+            if (!buckets.has(b)) continue;
+            const overlapStart = Math.max(inc.fromDtuMs, b);
+            const overlapEnd = Math.min(inc.toDtuMs, b + sizeMs);
+            if (overlapEnd > overlapStart) {
+              const share = (overlapEnd - overlapStart) / spanMs;
+              buckets.set(b, buckets.get(b) + inc.downtimeSec * share);
+            }
+          }
+        }
+
+        const keys = [...buckets.keys()];
+        const bucketValues = keys.map((k) => Math.round(buckets.get(k)));
+        const niceY = computeNiceTimeAxis(Math.max(0, ...bucketValues), 4);
+        const pad = (n) => String(n).padStart(2, "0");
+        const labels = keys.map((ms) => {
+          const d = new Date(ms);
+          if (sizeMs >= 24 * 3600 * 1000) {
+            return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}`;
+          }
+          return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        });
+
+        return {
+          title,
+          config: {
+            type: "bar",
+            data: {
+              labels,
+              datasets: [
+                {
+                  label: "Downtime",
+                  data: bucketValues,
+                  backgroundColor: "rgba(220, 38, 38, 0.8)",
+                  hoverBackgroundColor: "#dc2626",
+                  borderRadius: 4,
+                  maxBarThickness: 28,
+                },
+              ],
+            },
+            options: {
+              responsive: true,
+              maintainAspectRatio: false,
+              plugins: {
+                legend: { display: false },
+                tooltip: {
+                  callbacks: {
+                    title(items) {
+                      const idx = items[0]?.dataIndex ?? 0;
+                      return formatTimeLabel(keys[idx]);
+                    },
+                    label(ctx) {
+                      return ` Downtime: ${formatSec(ctx.parsed.y)}`;
+                    },
+                  },
+                },
+              },
+              scales: {
+                x: {
+                  ticks: {
+                    color: tokens.textColor,
+                    maxTicksLimit: 12,
+                    maxRotation: 0,
+                  },
+                  grid: { display: false },
+                },
+                y: {
+                  beginAtZero: true,
+                  suggestedMax: niceY.max,
+                  ticks: {
+                    color: tokens.textColor,
+                    stepSize: niceY.stepSize,
+                    callback: (v) =>
+                      v === 0 ? "0s" : formatAxisDelay(v * 1000),
+                  },
+                  grid: { color: tokens.gridColor },
+                },
+              },
+            },
+          },
+        };
+      }
+
+      function renderTimelineStrip(events, incidents, win) {
+        const track = $("#stripTrack");
+        const axis = $("#stripAxis");
+        const fromMs = win.fromMs;
+        const toMs = win.toMs;
+        const span = Math.max(toMs - fromMs, 1);
+
+        const toPct = (ms) =>
+          Math.max(0, Math.min(100, ((ms - fromMs) / span) * 100));
+
+        // Build contiguous Ignition ON / OFF segments between consecutive events.
+        const segs = [];
+        for (let i = 0; i < events.length; i++) {
+          const e = events[i];
+          const next = events[i + 1];
+          const start = e.recMs;
+          const end = next ? Math.min(next.recMs, start + 60000) : start + 10000;
+          const state = isOn(e.ignition) ? "on" : isOff(e.ignition) ? "off" : null;
+          if (!state) continue;
+
+          const last = segs[segs.length - 1];
+          if (last && last.state === state && start - last.end <= 60000) {
+            last.end = Math.max(last.end, end);
+          } else {
+            segs.push({ state, start, end });
+          }
+        }
+
+        const stateHtml = segs
+          .map((s) => {
+            const left = toPct(s.start);
+            const width = Math.max(toPct(s.end) - left, 0.25);
+            const label = s.state === "on" ? "Ignition ON" : "Ignition OFF";
+            const tip = `${label}: ${formatTimeLabel(s.start)} – ${formatTimeLabel(s.end)}`;
+            return `<div class="strip-seg strip-seg-${s.state}" style="left:${left.toFixed(3)}%;width:${width.toFixed(3)}%" title="${esc(tip)}"></div>`;
+          })
+          .join("");
+
+        const dtHtml = incidents
+          .map((inc) => {
+            const left = toPct(inc.fromDtuMs);
+            const width = Math.max(toPct(inc.toDtuMs) - left, 0);
+            const tip = `Downtime: ${formatTimeLabel(inc.fromDtuMs)} – ${formatTimeLabel(inc.toDtuMs)} (gap ${formatSec(inc.gapSec)}, downtime ${formatSec(inc.downtimeSec)})`;
+            return `<div class="strip-seg strip-seg-dt" style="left:${left.toFixed(3)}%;width:${width.toFixed(3)}%" title="${esc(tip)}"></div>`;
+          })
+          .join("");
+
+        track.innerHTML = stateHtml + dtHtml;
+
+        const tickCount = 5;
+        axis.innerHTML = Array.from({ length: tickCount }, (_, i) => {
+          const ms = fromMs + (span * i) / (tickCount - 1);
+          return `<span>${formatTimeLabel(ms)}</span>`;
+        }).join("");
       }
 
       document.addEventListener("shell-ready", () => {
         if (!deviceId) {
           $(".content").innerHTML =
-            `<div class="banner"><div><strong>Device ID is missing</strong>Return to <a href="/devices.html">Live Monitoring</a> and select a device to view its telemetry history.</div></div>`;
+            `<div class="banner"><div><strong>Device ID is missing</strong>Return to <a href="/devices.html">Live Monitoring</a> and select a device.</div></div>`;
           setStatus(false);
           return;
         }
@@ -111,118 +493,266 @@
         $(".topbar .sub").textContent = `ID: ${deviceId}`;
         document.title = `${deviceNameParam} · VSS Monitoring`;
 
+        const rawBack = params.get("back") || "";
+        const safeBack =
+          rawBack.startsWith("/") && !rawBack.startsWith("//") && !rawBack.includes("\\")
+            ? rawBack
+            : "";
+        if (safeBack) {
+          const backPath = safeBack.split("?")[0];
+          const labelMap = {
+            "/index.html": { label: "Overview", nav: "index" },
+            "/": { label: "Overview", nav: "index" },
+            "/devices.html": { label: "Live Monitoring", nav: "devices" },
+            "/daily-downtime.html": { label: "Daily Downtime", nav: "downtime" },
+            "/monthly-downtime.html": { label: "Monthly Downtime", nav: "monthlyDowntime" },
+            "/traffic.html": { label: "Traffic", nav: "traffic" },
+          };
+          const meta = labelMap[backPath] || { label: "Previous Page", nav: null };
+          const backBtn = $("#backBtn");
+          backBtn.href = safeBack;
+          backBtn.innerHTML = `&larr; Back to ${esc(meta.label)}`;
+          if (meta.nav) {
+            document.querySelectorAll(".nav a").forEach((a) => {
+              const isMatch = a.getAttribute("href") === backPath || (backPath === "/" && a.getAttribute("href") === "/index.html");
+              a.classList.toggle("active", isMatch);
+            });
+          }
+        }
+
         const idPath = encodeURIComponent(deviceId);
+        const filterEl = $("#eventFilter");
         const limitEl = $("#eventLimit");
+        const exportBtn = $("#exportBtn");
         let refresh;
+
         const picker = createTimeRangePicker("#timePicker", {
-          defaultKey: "1h",
+          defaultKey: "24h",
+          defaultFrom: params.get("from") || null,
+          defaultTo: params.get("to") || null,
           align: "right",
           onChange: () => refresh && refresh(),
         });
 
-        function renderEvents() {
-          const limit = Number(limitEl.value);
-          const win = picker.getWindow();
-          const displayed =
-            limit > 0
-              ? currentHistory.slice(-limit).reverse()
-              : [...currentHistory].reverse();
-
-          $("#eventsTitle").textContent =
-            limit > 0
-              ? `Latest ${limit} events (${win.shortLabel})`
-              : `All events (${win.shortLabel})`;
-          $("#eventsCount").textContent =
-            `Showing ${displayed.length.toLocaleString()} of ${currentHistory.length.toLocaleString()} events`;
-
-          $("#events").innerHTML =
-            displayed
-              .map(
-                (h) => `<tr>
-            <td>${new Date(h.received_at).toLocaleString()}</td>
-            <td>${new Date(h.dtu).toLocaleString()}</td>
-            <td>${formatDelay(h.delay_ms)}</td>
-            <td>${badge(getCategory(h.delay_ms))}</td>
-          </tr>`,
-              )
-              .join("") ||
-            `<tr><td class="empty" colspan="4">No telemetry events recorded in this time window. Select a wider time range above.</td></tr>`;
+        function renderLiveStatus(st) {
+          if (!st) {
+            $("#liveStatus").innerHTML = "";
+            return;
+          }
+          const age = Date.now() - new Date(st.last_received).getTime();
+          const repCat = getStalenessCategory(age);
+          $("#liveStatus").innerHTML =
+            `<span class="dev-status-item">Last Seen ${badge(repCat)} <span>${esc(formatStaleness(age))}</span></span>` +
+            `<span class="dev-status-item">Ignition ${renderIgnitionBadge(st.ignition)}</span>` +
+            `<span class="dev-status-item">Location ${renderLocationBadge(st.has_location)}</span>`;
         }
 
-        limitEl.addEventListener("change", renderEvents);
+        function getFilteredEvents() {
+          const f = filterEl.value;
+          if (f === "incidents") {
+            return enrichedEvents.filter((e) => e.isIncident);
+          }
+          if (f === "ign_on") {
+            return enrichedEvents.filter((e) => isOn(e.ignition));
+          }
+          if (f === "no_gps") {
+            return enrichedEvents.filter((e) => isOff(e.hasLocation));
+          }
+          return enrichedEvents;
+        }
+
+        function renderActiveTable() {
+          const isIncTab = activeTab === "incidents";
+          $("#incidentsWrap").style.display = isIncTab ? "" : "none";
+          $("#eventsWrap").style.display = isIncTab ? "none" : "";
+          filterEl.style.display = isIncTab ? "none" : "";
+          limitEl.style.display = isIncTab ? "none" : "";
+
+          if (isIncTab) {
+            const list = [...incidentRows].reverse();
+            $("#tableCount").textContent = `${list.length.toLocaleString()} incidents`;
+            exportBtn.disabled = list.length === 0;
+            $("#incidentsBody").innerHTML =
+              list
+                .map(
+                  (inc) => `<tr>
+                    <td class="mono">${new Date(inc.fromDtuMs).toLocaleString()}</td>
+                    <td class="mono">${new Date(inc.toDtuMs).toLocaleString()}</td>
+                    <td class="mono">${formatSec(inc.gapSec)}</td>
+                    <td class="mono" style="color:var(--danger);font-weight:600">${formatSec(inc.downtimeSec)}</td>
+                    <td class="mono">${new Date(inc.receivedMs).toLocaleString()}</td>
+                  </tr>`,
+                )
+                .join("") ||
+              `<tr><td class="empty" colspan="5">No downtime incidents (gap &gt; 5s) recorded in this time range.</td></tr>`;
+          } else {
+            const filtered = getFilteredEvents();
+            const limit = Number(limitEl.value);
+            const displayed =
+              limit > 0
+                ? filtered.slice(-limit).reverse()
+                : [...filtered].reverse();
+
+            $("#tableCount").textContent = `Showing ${displayed.length.toLocaleString()} of ${filtered.length.toLocaleString()} events`;
+            exportBtn.disabled = filtered.length === 0;
+            $("#eventsBody").innerHTML =
+              displayed
+                .map(
+                  (e) => `<tr>
+                    <td class="mono">${new Date(e.recMs).toLocaleString()}</td>
+                    <td class="mono">${new Date(e.dtuMs).toLocaleString()}</td>
+                    <td>${renderIgnitionBadge(e.ignition)}</td>
+                    <td>${renderLocationBadge(e.hasLocation)}</td>
+                    <td class="mono">${formatSec(e.gapSec)}</td>
+                    <td class="mono"${e.isIncident ? ' style="color:var(--danger);font-weight:600"' : ""}>${e.gapSec === null ? "-" : formatSec(e.downtimeSec)}</td>
+                  </tr>`,
+                )
+                .join("") ||
+              `<tr><td class="empty" colspan="6">No events match the current filter in this time range.</td></tr>`;
+          }
+        }
+
+        document.querySelectorAll(".dev-tab").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            activeTab = btn.dataset.tab;
+            document.querySelectorAll(".dev-tab").forEach((b) => {
+              const on = b === btn;
+              b.classList.toggle("active", on);
+              b.setAttribute("aria-selected", String(on));
+            });
+            renderActiveTable();
+          });
+        });
+
+        filterEl.addEventListener("change", renderActiveTable);
+        limitEl.addEventListener("change", renderActiveTable);
+
+        exportBtn.addEventListener("click", () => {
+          const safeName = String(deviceNameParam).replace(/[^a-zA-Z0-9_-]+/g, "-");
+          const win = picker.getWindow();
+          if (activeTab === "incidents") {
+            exportToXlsx({
+              rows: [...incidentRows].reverse().map((inc) => ({
+                "From DTU": new Date(inc.fromDtuMs).toLocaleString(),
+                "To DTU": new Date(inc.toDtuMs).toLocaleString(),
+                "Gap (sec)": inc.gapSec,
+                "Downtime (sec)": inc.downtimeSec,
+                Downtime: formatSec(inc.downtimeSec),
+                "Received At": new Date(inc.receivedMs).toLocaleString(),
+              })),
+              headers: [
+                "From DTU",
+                "To DTU",
+                "Gap (sec)",
+                "Downtime (sec)",
+                "Downtime",
+                "Received At",
+              ],
+              colWidths: [22, 22, 12, 16, 14, 22],
+              sheetName: "Incidents",
+              filename: `${safeName}_incidents_${win.shortLabel.replace(/\s+/g, "-")}.xlsx`,
+            });
+          } else {
+            const rows = [...getFilteredEvents()].reverse().map((e) => ({
+              "Received At": new Date(e.recMs).toLocaleString(),
+              DTU: new Date(e.dtuMs).toLocaleString(),
+              Ignition: isOn(e.ignition) ? "ON" : isOff(e.ignition) ? "OFF" : "-",
+              Location: isOn(e.hasLocation)
+                ? "VALID"
+                : isOff(e.hasLocation)
+                  ? "INVALID"
+                  : "-",
+              "Gap (sec)": e.gapSec === null ? "" : Math.round(e.gapSec),
+              "Downtime (sec)": e.gapSec === null ? "" : Math.round(e.downtimeSec),
+            }));
+            exportToXlsx({
+              rows,
+              headers: [
+                "Received At",
+                "DTU",
+                "Ignition",
+                "Location",
+                "Gap (sec)",
+                "Downtime (sec)",
+              ],
+              colWidths: [22, 22, 10, 12, 12, 15],
+              sheetName: "Events",
+              filename: `${safeName}_events_${win.shortLabel.replace(/\s+/g, "-")}.xlsx`,
+            });
+          }
+        });
 
         refresh = poll(async () => {
           const qs = picker.toQueryString();
           const win = picker.getWindow();
-          const [stats, history] = await Promise.all([
-            api(`/api/devices/${idPath}/stats?${qs}`),
+          const [devState, history] = await Promise.all([
+            api(`/api/devices/${idPath}/state`),
             api(`/api/devices/${idPath}/history?${qs}`),
           ]);
-          currentHistory = history;
 
-          const last = history[history.length - 1];
-          const total = Number(stats.total_count);
-          const worstCat = DELAY_CATEGORIES[DELAY_CATEGORIES.length - 1];
-          const worstCount =
-            (stats.categories.find((c) => c.category === worstCat.key) || {})
-              .count || 0;
+          if (devState?.device_name) {
+            $(".topbar h1").textContent = devState.device_name;
+            document.title = `${devState.device_name} · VSS Monitoring`;
+          }
+          renderLiveStatus(devState);
+
+          const { events, incidents, summary } = analyzeHistory(history);
+          enrichedEvents = events;
+          incidentRows = incidents;
+
+          $("#tabIncCount").textContent = summary.incidentCount.toLocaleString();
+          $("#tabEvtCount").textContent = summary.totalEvents.toLocaleString();
 
           $("#kpis").innerHTML =
             kpi(
-              "Latest delay",
-              last ? formatDelay(last.delay_ms) : "-",
-              last
-                ? new Date(last.received_at).toLocaleString()
-                : "no events in range",
-              last ? getCategory(last.delay_ms).tone : "primary",
+              `Total downtime (${win.shortLabel})`,
+              formatSec(summary.totalDowntimeSec),
+              `${summary.totalDowntimeSec.toLocaleString()} seconds (TJ rule)`,
+              summary.totalDowntimeSec > 0 ? "err" : "ok",
             ) +
             kpi(
-              `Max delay (${win.shortLabel})`,
-              formatDelay(stats.max_delay),
-              "peak delay in selected window",
-              stats.max_delay != null
-                ? getCategory(stats.max_delay).tone
-                : "primary",
+              "Incidents (gap > 5s)",
+              summary.incidentCount.toLocaleString(),
+              "when ignition ON & valid GPS",
+              summary.incidentCount > 0 ? "warn" : "ok",
             ) +
             kpi(
-              "Average delay",
-              formatDelay(Math.round(stats.avg_delay)),
-              "mean delay in selected window",
-              stats.avg_delay != null
-                ? getCategory(stats.avg_delay).tone
-                : "primary",
+              "Longest downtime",
+              formatSec(Math.max(0, summary.maxGapSec - TJ_INTERVAL_SEC)),
+              "single longest incident",
+              summary.maxGapSec > TJ_INTERVAL_SEC ? "warn" : "ok",
             ) +
             kpi(
-              "Total events",
-              total.toLocaleString(),
-              `${pct(worstCount, total)}% in ${worstCat.key}`,
-              "primary",
+              "GPS valid rate",
+              `${pct(summary.validLocCount, summary.totalEvents)}%`,
+              `${summary.validLocCount.toLocaleString()} valid · ${summary.invalidLocCount.toLocaleString()} invalid`,
+              summary.invalidLocCount > 0 ? "warn" : "primary",
             );
 
-          upsertChart("pie", categoryPieConfig(stats.categories));
+          renderTimelineStrip(events, incidents, win);
 
-          const { rows, sampled, step } = downsample(history);
-          const cfg = delayLineConfig(
-            rows.map((h) => new Date(h.received_at).getTime()),
-            [
-              {
-                label: "Delay",
-                data: rows.map((h) => Number(h.delay_ms)),
-                borderColor: "#64748b",
-                pointBackgroundColor: rows.map(
-                  (h) => getCategory(h.delay_ms).color,
-                ),
-                pointRadius: rows.length > 300 ? 0 : 3,
-              },
-            ],
+          const { title: bucketTitle, config: bucketCfg } = buildBucketBarChart(
+            incidents,
+            win,
           );
-          cfg.options.plugins.legend.display = false;
-          upsertChart("history", cfg);
-          $("#sampleNote .hint").textContent = sampled
-            ? `Chart downsampled: ${history.length.toLocaleString()} events into ${rows.length.toLocaleString()} points (max delay per ${step} events).`
-            : "";
+          $("#bucketChartTitle").textContent = bucketTitle;
+          upsertChart("bucketChart", bucketCfg);
 
-          renderEvents();
+          upsertChart(
+            "locPie",
+            pieConfig(
+              ["Valid", "Invalid", "Unknown"],
+              [
+                summary.validLocCount,
+                summary.invalidLocCount,
+                summary.unknownLocCount,
+              ],
+              ["#059669", "#d97706", "#94a3b8"],
+              { legendStats: true },
+            ),
+          );
+
+          renderActiveTable();
         }, 5000);
       });
     </script>

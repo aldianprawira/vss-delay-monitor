@@ -28,14 +28,14 @@ const {
   DASHBOARD_URL,
 } = require("./config");
 const { writerPool } = require("./db");
-const { getOrGenerateDailySummary, getMonthlySummary } = require("./dailySummary");
+const { createLogger } = require("./logger");
+
+const log = createLogger("daily-email");
 const {
-  DELAY_CATEGORIES,
-  STALENESS_CATEGORIES,
-  formatDelay,
-  formatStaleness,
-  getCategory,
-} = require("../public/format");
+  getOrGenerateDailyDowntime,
+  getMonthlyDowntime,
+} = require("./dailyDowntime");
+const { formatDelay, computeNiceTimeAxis } = require("../public/format");
 
 const EMAIL_CHECK_INTERVAL_MS = 60 * 1000;
 
@@ -51,6 +51,27 @@ function escHtml(v) {
 
 function pct(n, total) {
   return total > 0 ? ((n / total) * 100).toFixed(1) : "0.0";
+}
+
+function formatSec(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  return s === 0 ? "0s" : formatDelay(s * 1000);
+}
+
+function formatKpiDuration(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  if (s < 3600) return formatSec(s);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return `${h.toLocaleString()}h${m > 0 ? ` ${m}m` : ""}`;
+}
+
+function formatAxisSec(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  if (s === 0) return "0s";
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.round(s / 60)}m`;
+  return `${(s / 3600).toFixed(s >= 36000 ? 0 : 1)}h`;
 }
 
 const FONT_REGULAR = path.join(__dirname, "assets/fonts/Roboto-Regular.ttf");
@@ -90,48 +111,46 @@ function describeDonutArc(cx, cy, rOuter, rInner, startAngle, endAngle) {
   const p2 = polarToCartesian(cx, cy, rOuter, endAngle);
   const p3 = polarToCartesian(cx, cy, rInner, endAngle);
   const p4 = polarToCartesian(cx, cy, rInner, startAngle);
-  const largeArc = sweep > 180 ? 1 : 0;
+  const large = sweep > 180 ? 1 : 0;
   return [
     `M ${p1.x.toFixed(2)} ${p1.y.toFixed(2)}`,
-    `A ${rOuter} ${rOuter} 0 ${largeArc} 1 ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`,
+    `A ${rOuter} ${rOuter} 0 ${large} 1 ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`,
     `L ${p3.x.toFixed(2)} ${p3.y.toFixed(2)}`,
-    `A ${rInner} ${rInner} 0 ${largeArc} 0 ${p4.x.toFixed(2)} ${p4.y.toFixed(2)}`,
+    `A ${rInner} ${rInner} 0 ${large} 0 ${p4.x.toFixed(2)} ${p4.y.toFixed(2)}`,
     "Z",
   ].join(" ");
 }
 
-function renderDoughnutSvg(items) {
-  const width = 440;
-  const height = 220;
-  const cx = 115;
-  const cy = 110;
-  const rOuter = 82;
-  const rInner = 50;
-  const total = items.reduce((s, it) => s + Number(it.value || 0), 0);
+function renderDoughnutSvg(items, { width = 440, height = 220 } = {}) {
+  const total = items.reduce((s, i) => s + Number(i.value || 0), 0);
+  const cx = 100;
+  const cy = height / 2;
+  const rOuter = 78;
+  const rInner = 46;
 
   let arcs = "";
-  if (total <= 0) {
-    arcs = `<circle cx="${cx}" cy="${cy}" r="${(rOuter + rInner) / 2}" fill="none" stroke="#e2e8f0" stroke-width="${rOuter - rInner}" />`;
+  if (total === 0) {
+    arcs = `<path d="${describeDonutArc(cx, cy, rOuter, rInner, 0, 359.99)}" fill="#e2e8f0" />`;
   } else {
     let angle = 0;
-    for (const it of items) {
-      const val = Number(it.value || 0);
+    for (const item of items) {
+      const val = Number(item.value || 0);
       if (val <= 0) continue;
       const sweep = (val / total) * 360;
-      const d = describeDonutArc(cx, cy, rOuter, rInner, angle, angle + sweep);
-      arcs += `<path d="${d}" fill="${it.color}" stroke="#ffffff" stroke-width="2" />`;
+      arcs += `<path d="${describeDonutArc(cx, cy, rOuter, rInner, angle, angle + sweep)}" fill="${item.color}" stroke="#ffffff" stroke-width="1.5" />`;
       angle += sweep;
     }
   }
 
-  const legendStartY = 66;
-  const legendItems = items
-    .map((it, idx) => {
-      const y = legendStartY + idx * 32;
-      const label = `${it.label}: ${Number(it.value || 0).toLocaleString()} (${pct(it.value, total)}%)`;
+  const startY = cy - ((items.length - 1) * 26) / 2;
+  const legend = items
+    .map((item, idx) => {
+      const y = startY + idx * 26;
+      const val = Number(item.value || 0);
+      const label = `${item.label}: ${val.toLocaleString()} (${pct(val, total)}%)`;
       return `
-        <rect x="230" y="${y - 10}" width="12" height="12" rx="3" fill="${it.color}" />
-        <text x="250" y="${y}" font-family="Roboto, Arial, sans-serif" font-size="13" font-weight="600" fill="#334155">${escHtml(label)}</text>
+        <rect x="206" y="${y - 9}" width="12" height="12" rx="3" fill="${item.color}" />
+        <text x="226" y="${y + 1}" font-family="Roboto, Arial, sans-serif" font-size="12.5" fill="#1e293b">${escHtml(label)}</text>
       `;
     })
     .join("");
@@ -139,148 +158,156 @@ function renderDoughnutSvg(items) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
     <rect width="100%" height="100%" fill="#ffffff" />
     ${arcs}
-    ${legendItems}
+    <text x="${cx}" y="${cy - 3}" text-anchor="middle" font-family="Roboto, Arial, sans-serif" font-size="20" font-weight="700" fill="#0f172a">${total.toLocaleString()}</text>
+    <text x="${cx}" y="${cy + 14}" text-anchor="middle" font-family="Roboto, Arial, sans-serif" font-size="11" fill="#64748b">devices</text>
+    ${legend}
   </svg>`;
 }
 
-function niceStep(maxVal, targetTicks = 6) {
-  if (maxVal <= 0) return 10;
-  const raw = maxVal / targetTicks;
-  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
-  const norm = raw / mag;
-  const step = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10;
-  return Math.max(1, step * mag);
-}
-
-function renderStackedBarSvg(days, seriesList, valueGetter) {
-  const width = 920;
-  const height = 280;
-  const padL = 52;
-  const padR = 20;
-  const padT = 36;
+function renderSingleBarSvg(
+  points,
+  { width = 888, height = 250, color = "#dc2626" } = {},
+) {
+  const padL = 56;
+  const padR = 16;
+  const padT = 18;
   const padB = 34;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
 
-  const totals = days.map((d) =>
-    seriesList.reduce((sum, s) => sum + Number(valueGetter(d, s.key) || 0), 0),
-  );
-  const rawMax = Math.max(10, ...totals);
-  const step = niceStep(rawMax, 6);
-  const yMax = Math.ceil(rawMax / step) * step;
-
+  const rawMax = Math.max(1, ...points.map((p) => Number(p.value || 0)));
+  const { stepSize, max: maxVal } = computeNiceTimeAxis(rawMax, 4);
   let gridLines = "";
-  for (let v = 0; v <= yMax; v += step) {
-    const y = padT + plotH - (v / yMax) * plotH;
+  for (let val = 0; val <= maxVal; val += stepSize) {
+    const y = padT + plotH - (plotH * val) / maxVal;
     gridLines += `
       <line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}" stroke="#e2e8f0" stroke-width="1" />
-      <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-family="Roboto, Arial, sans-serif" font-size="11" fill="#64748b">${v.toLocaleString()}</text>
+      <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-family="Roboto, Arial, sans-serif" font-size="11" fill="#64748b">${escHtml(formatAxisSec(val))}</text>
     `;
   }
 
-  const slotW = plotW / Math.max(1, days.length);
-  const barW = Math.max(6, Math.min(22, slotW * 0.68));
+  const slotW = points.length > 0 ? plotW / points.length : plotW;
+  const barW = Math.max(6, Math.min(26, slotW * 0.68));
+  const stepLabel = points.length > 24 ? 2 : 1;
+
   let bars = "";
   let xLabels = "";
-
-  days.forEach((d, i) => {
-    const cx = padL + i * slotW + slotW / 2;
-    const x = cx - barW / 2;
-    let yCursor = padT + plotH;
-
-    for (const s of seriesList) {
-      const val = Number(valueGetter(d, s.key) || 0);
-      if (val <= 0) continue;
-      const h = (val / yMax) * plotH;
-      yCursor -= h;
-      bars += `<rect x="${x.toFixed(1)}" y="${yCursor.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, h).toFixed(1)}" fill="${s.color}" rx="1.5" />`;
+  points.forEach((p, idx) => {
+    const cx = padL + idx * slotW + slotW / 2;
+    const val = Number(p.value || 0);
+    const barH = (val / maxVal) * plotH;
+    const y = padT + plotH - barH;
+    const fill = p.muted ? "#e2e8f0" : color;
+    if (barH > 0) {
+      bars += `<rect x="${(cx - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(2, barH).toFixed(1)}" rx="3" fill="${fill}" />`;
+    } else if (p.muted) {
+      bars += `<rect x="${(cx - barW / 2).toFixed(1)}" y="${(padT + plotH - 3).toFixed(1)}" width="${barW.toFixed(1)}" height="3" rx="1" fill="#e2e8f0" />`;
     }
 
-    xLabels += `<text x="${cx.toFixed(1)}" y="${height - 10}" text-anchor="middle" font-family="Roboto, Arial, sans-serif" font-size="11" fill="#64748b">${escHtml(d.dayLabel)}</text>`;
+    if (idx % stepLabel === 0 || idx === points.length - 1) {
+      xLabels += `<text x="${cx.toFixed(1)}" y="${height - 12}" text-anchor="middle" font-family="Roboto, Arial, sans-serif" font-size="10.5" fill="#64748b">${escHtml(p.label)}</text>`;
+    }
   });
-
-  // Render legend right-aligned at the top.
-  let legendX = width - padR;
-  let legend = "";
-  for (let i = seriesList.length - 1; i >= 0; i--) {
-    const s = seriesList[i];
-    const textW = s.key.length * 7.2 + 24;
-    legendX -= textW;
-    legend += `
-      <rect x="${legendX}" y="10" width="12" height="12" rx="3" fill="${s.color}" />
-      <text x="${legendX + 16}" y="20" font-family="Roboto, Arial, sans-serif" font-size="12" font-weight="600" fill="#475569">${escHtml(s.key)}</text>
-    `;
-    legendX -= 10;
-  }
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
     <rect width="100%" height="100%" fill="#ffffff" />
-    ${legend}
     ${gridLines}
     ${bars}
     ${xLabels}
   </svg>`;
 }
 
-function buildExcelBuffer(rows, headers, colWidths, sheetName) {
-  const ws = XLSX.utils.json_to_sheet(rows, { header: headers });
-  ws["!cols"] = colWidths.map((wch) => ({ wch }));
+function buildDowntimeExcel(daily) {
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, sheetName);
+  const deviceRows = (daily.devices || []).map((d) => ({
+    Device: d.deviceName || "-",
+    "Device ID": String(d.deviceId),
+    Incidents: Number(d.incidents || 0),
+    "Downtime (sec)": Number(d.downtimeSec || 0),
+    Downtime: formatSec(d.downtimeSec),
+  }));
+  const ws1 = XLSX.utils.json_to_sheet(deviceRows, {
+    header: ["Device", "Device ID", "Incidents", "Downtime (sec)", "Downtime"],
+  });
+  ws1["!cols"] = [
+    { wch: 28 },
+    { wch: 24 },
+    { wch: 12 },
+    { wch: 16 },
+    { wch: 18 },
+  ];
+  XLSX.utils.book_append_sheet(wb, ws1, "By Device");
+
+  const hourlyRows = (daily.hourly || []).map((h) => ({
+    Hour: `${String(h.hour).padStart(2, "0")}:00 WIB`,
+    Incidents: Number(h.incidents || 0),
+    "Downtime (sec)": Number(h.downtimeSec || 0),
+    Downtime: formatSec(h.downtimeSec),
+  }));
+  const ws2 = XLSX.utils.json_to_sheet(hourlyRows, {
+    header: ["Hour", "Incidents", "Downtime (sec)", "Downtime"],
+  });
+  ws2["!cols"] = [{ wch: 14 }, { wch: 12 }, { wch: 16 }, { wch: 18 }];
+  XLSX.utils.book_append_sheet(wb, ws2, "Hourly Breakdown");
+
+  const noDataRows = (daily.noDataDevices || []).map((d) => ({
+    Device: d.deviceName || "-",
+    "Device ID": String(d.deviceId),
+    "Last Ignition":
+      d.lastIgnition === 1 ? "ON" : d.lastIgnition === 0 ? "OFF" : "-",
+    "Last Location":
+      d.lastLocation === 1
+        ? "VALID"
+        : d.lastLocation === 0
+          ? "INVALID"
+          : "-",
+    "Last DTU": d.lastDtu
+      ? new Date(d.lastDtu).toLocaleString("en-GB", { timeZone: DEVICE_TZ })
+      : "-",
+    "Last Seen": d.lastReceived
+      ? new Date(d.lastReceived).toLocaleString("en-GB", { timeZone: DEVICE_TZ })
+      : "-",
+  }));
+  const ws3 = XLSX.utils.json_to_sheet(noDataRows, {
+    header: [
+      "Device",
+      "Device ID",
+      "Last Ignition",
+      "Last Location",
+      "Last DTU",
+      "Last Seen",
+    ],
+  });
+  ws3["!cols"] = [
+    { wch: 28 },
+    { wch: 24 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 22 },
+    { wch: 22 },
+  ];
+  XLSX.utils.book_append_sheet(wb, ws3, "No Data All Day");
+
   return XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
 }
 
-function buildOfflineExcel(summary) {
-  const rows = (summary.offlineDevices || [])
-    .slice()
-    .sort((a, b) => Number(b.ageMs) - Number(a.ageMs))
-    .map((d) => ({
-      Device: d.deviceName || "-",
-      "Device ID": String(d.deviceId),
-      "Silent Duration": formatStaleness(d.ageMs),
-      "Last Seen": new Date(d.lastReceived).toLocaleString("en-GB", {
-        timeZone: DEVICE_TZ,
-      }),
-      "Last DTU": d.lastDtu
-        ? new Date(d.lastDtu).toLocaleString("en-GB", { timeZone: DEVICE_TZ })
-        : "-",
-      Status: "OFFLINE",
-    }));
+function computeDistribution(devices = []) {
+  let cLt1h = 0;
+  let c1to6h = 0;
+  let cGt6h = 0;
 
-  return buildExcelBuffer(
-    rows,
-    [
-      "Device",
-      "Device ID",
-      "Silent Duration",
-      "Last Seen",
-      "Last DTU",
-      "Status",
-    ],
-    [28, 24, 18, 22, 22, 12],
-    "Offline Devices",
-  );
-}
+  for (const d of devices) {
+    const s = Number(d.downtimeSec) || 0;
+    if (s < 3600) cLt1h++;
+    else if (s < 21600) c1to6h++;
+    else cGt6h++;
+  }
 
-function buildDelayExcel(summary) {
-  const rows = (summary.devices || [])
-    .slice()
-    .sort((a, b) => Number(b.avgDelay) - Number(a.avgDelay))
-    .map((d) => ({
-      Device: d.deviceName || "-",
-      "Device ID": String(d.deviceId),
-      Records: d.count,
-      Min: formatDelay(d.minDelay),
-      Avg: `${formatDelay(d.avgDelay)} (${getCategory(d.avgDelay).key})`,
-      Max: `${formatDelay(d.maxDelay)} (${getCategory(d.maxDelay).key})`,
-    }));
-
-  return buildExcelBuffer(
-    rows,
-    ["Device", "Device ID", "Records", "Min", "Avg", "Max"],
-    [28, 24, 12, 14, 18, 18],
-    "Delay Summary",
-  );
+  return [
+    { label: "< 1h", value: cLt1h, color: "#059669" },
+    { label: "1-6h", value: c1to6h, color: "#d97706" },
+    { label: "> 6h", value: cGt6h, color: "#dc2626" },
+  ];
 }
 
 async function buildDailyEmailPayload(dateStr) {
@@ -290,63 +317,45 @@ async function buildDailyEmailPayload(dateStr) {
   const monthStr = targetDate.slice(0, 7);
 
   const [daily, monthly] = await Promise.all([
-    getOrGenerateDailySummary(targetDate),
-    getMonthlySummary(monthStr),
+    getOrGenerateDailyDowntime(targetDate),
+    getMonthlyDowntime(monthStr),
   ]);
 
-  const staleMap = Object.fromEntries(
-    STALENESS_CATEGORIES.map((c) => [c.key, 0]),
+  const distPiePng = svgToPng(
+    renderDoughnutSvg(computeDistribution(daily.devices || [])),
   );
-  (daily.stalenessCategories || []).forEach((c) => {
-    staleMap[c.category] = Number(c.count || 0);
-  });
 
-  const delayCounts = Object.fromEntries(
-    DELAY_CATEGORIES.map((c) => [c.key, 0]),
-  );
-  (daily.devices || []).forEach((d) => {
-    const key = getCategory(d.avgDelay).key;
-    delayCounts[key] = (delayCounts[key] || 0) + 1;
-  });
+  const hourly =
+    Array.isArray(daily.hourly) && daily.hourly.length > 0
+      ? daily.hourly
+      : Array.from({ length: 24 }, (_, hour) => ({
+          hour,
+          downtimeSec: 0,
+          incidents: 0,
+        }));
 
-  const stalePiePng = svgToPng(
-    renderDoughnutSvg(
-      STALENESS_CATEGORIES.map((c) => ({
-        label: c.key,
-        value: staleMap[c.key] || 0,
-        color: c.color,
+  const hourlyBarPng = svgToPng(
+    renderSingleBarSvg(
+      hourly.map((h) => ({
+        label: String(h.hour).padStart(2, "0"),
+        value: Number(h.downtimeSec || 0),
       })),
+      { color: "#dc2626" },
     ),
   );
 
-  const delayPiePng = svgToPng(
-    renderDoughnutSvg(
-      DELAY_CATEGORIES.map((c) => ({
-        label: c.key,
-        value: delayCounts[c.key] || 0,
-        color: c.color,
+  const dailyTrendPng = svgToPng(
+    renderSingleBarSvg(
+      (monthly.daily || []).map((d) => ({
+        label: String(d.day).padStart(2, "0"),
+        value: d.captured ? Number(d.downtimeSec || 0) : 0,
+        muted: !d.captured,
       })),
+      { color: "#dc2626" },
     ),
   );
 
-  const staleBarPng = svgToPng(
-    renderStackedBarSvg(
-      monthly.days || [],
-      [...STALENESS_CATEGORIES].reverse(),
-      (d, key) => d.stalenessByCat?.[key] ?? 0,
-    ),
-  );
-
-  const delayBarPng = svgToPng(
-    renderStackedBarSvg(
-      monthly.days || [],
-      [...DELAY_CATEGORIES.slice(1)].reverse(),
-      (d, key) => d.delayByCat?.[key] ?? 0,
-    ),
-  );
-
-  const offlineXlsx = buildOfflineExcel(daily);
-  const delayXlsx = buildDelayExcel(daily);
+  const downtimeXlsx = buildDowntimeExcel(daily);
 
   return {
     date: daily.date,
@@ -354,52 +363,39 @@ async function buildDailyEmailPayload(dateStr) {
     daily,
     monthly,
     images: {
-      stalePiePng,
-      delayPiePng,
-      staleBarPng,
-      delayBarPng,
+      distPiePng,
+      hourlyBarPng,
+      dailyTrendPng,
     },
     excels: {
-      offlineFilename: `daily-summary-offline-devices_${daily.date}.xlsx`,
-      offlineBuffer: offlineXlsx,
-      delayFilename: `daily-summary-delay_${daily.date}.xlsx`,
-      delayBuffer: delayXlsx,
+      downtimeFilename: `daily-downtime_${daily.date}.xlsx`,
+      downtimeBuffer: downtimeXlsx,
     },
   };
 }
 
 function buildEmailHtml(payload, { inlineDataUri = false, isTest = false } = {}) {
-  const { date, daily, images } = payload;
+  const { date, month, daily, images } = payload;
   const t = daily.totals || {};
-  const offlineCount = Number(t.offlineDevices ?? 0);
-  const regCount = Number(t.registeredDevices ?? 0);
-  const onlineCount = Number(t.onlineDevices ?? 0);
-  const warnCount = Number(t.warningDevices ?? 0);
-  const recordsCount = Number(t.records ?? 0);
-  const shownCount = Number(t.shown ?? 0);
+  const o = daily.outages || {};
+  const devicesCount = Number(t.devices || 0);
+  const withDtCount = Number(t.devicesWithDowntime || 0);
+  const noDataCount = Number(
+    t.noDataDevices ?? (daily.noDataDevices || []).length,
+  );
+  const incidentsCount = Number(t.totalIncidents || 0);
+  const totalSec = Number(t.totalDowntimeSec || 0);
+  const affectedMin = Number(o.totalAffectedMin || 0);
 
-  const topOfflineRows = (daily.offlineDevices || [])
+  const topDowntimeRows = (daily.devices || [])
     .slice()
-    .sort((a, b) => Number(b.ageMs) - Number(a.ageMs))
+    .sort((a, b) => Number(b.downtimeSec) - Number(a.downtimeSec))
     .slice(0, 10)
     .map(
       (d) => `<tr>
         <td style="padding:6px 8px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#0f172a;">${escHtml(d.deviceName || d.deviceId || "-")}</td>
-        <td style="padding:6px 8px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#334155;">${escHtml(formatStaleness(d.ageMs))}</td>
-        <td style="padding:6px 8px;border-bottom:1px solid #f1f5f9;font-size:11px;font-weight:700;color:#b91c1c;">OFFLINE</td>
-      </tr>`,
-    )
-    .join("");
-
-  const topDelayRows = (daily.devices || [])
-    .slice()
-    .sort((a, b) => Number(b.avgDelay) - Number(a.avgDelay))
-    .slice(0, 10)
-    .map(
-      (d) => `<tr>
-        <td style="padding:6px 8px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#0f172a;">${escHtml(d.deviceName || d.deviceId || "-")}</td>
-        <td style="padding:6px 8px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#334155;">${escHtml(formatDelay(d.avgDelay))} <span style="font-size:11px;color:#64748b;">(${escHtml(getCategory(d.avgDelay).key)})</span></td>
-        <td style="padding:6px 8px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#334155;">${escHtml(formatDelay(d.maxDelay))} <span style="font-size:11px;color:#64748b;">(${escHtml(getCategory(d.maxDelay).key)})</span></td>
+        <td align="right" style="padding:6px 8px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#334155;">${Number(d.incidents || 0).toLocaleString()}</td>
+        <td align="right" style="padding:6px 8px;border-bottom:1px solid #f1f5f9;font-size:12px;font-weight:700;color:${Number(d.downtimeSec) > 0 ? "#b91c1c" : "#334155"};">${escHtml(formatSec(d.downtimeSec))}</td>
       </tr>`,
     )
     .join("");
@@ -410,13 +406,25 @@ function buildEmailHtml(payload, { inlineDataUri = false, isTest = false } = {})
       : `cid:${cid}`;
 
   const testBanner = isTest
-    ? `<div style="background:#fef3c7;border:1px solid #f59e0b;color:#92400e;padding:10px 14px;border-radius:8px;margin-bottom:16px;font-size:13px;">
-        <strong>[TEST MODE]</strong> This is a test dispatch of the Daily Summary email.
+    ? `<div style="background:#fef3c7;border:1px solid #f59e0b;color:#92400e;padding:10px 14px;border-radius:8px;margin-bottom:12px;font-size:13px;">
+        <strong>[TEST MODE]</strong> This is a test dispatch of the Daily Downtime report email.
        </div>`
     : "";
 
+  const outageParts = [];
+  if (o.serverDownMin > 0) outageParts.push(`<strong>${o.serverDownMin}m</strong> server/DB down`);
+  if (o.wsDownMin > 0) outageParts.push(`<strong>${o.wsDownMin}m</strong> WS disconnected`);
+  if (o.vssSilentMin > 0) outageParts.push(`<strong>${o.vssSilentMin}m</strong> VSS silent`);
+
+  const outageBanner =
+    outageParts.length > 0
+      ? `<div style="background:#fff7ed;border:1px solid #fdba74;color:#9a3412;padding:10px 14px;border-radius:8px;margin-bottom:12px;font-size:13px;">
+          <strong>Ingest gap detected on ${escHtml(date)}:</strong> ${outageParts.join(" &middot; ")}. Device downtime may include these gaps.
+         </div>`
+      : "";
+
   const dashboardLink = DASHBOARD_URL
-    ? `<a href="${escHtml(DASHBOARD_URL)}/summary.html?date=${encodeURIComponent(date)}" style="color:#2563eb;text-decoration:none;font-weight:600;">Open Dashboard &rarr;</a>`
+    ? `<a href="${escHtml(DASHBOARD_URL)}/daily-downtime.html?date=${encodeURIComponent(date)}" style="color:#2563eb;text-decoration:none;font-weight:600;">Open Dashboard &rarr;</a>`
     : "";
 
   return `<!doctype html>
@@ -430,12 +438,13 @@ function buildEmailHtml(payload, { inlineDataUri = false, isTest = false } = {})
           <tr>
             <td>
               ${testBanner}
+              ${outageBanner}
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                 <tr>
                   <td>
-                    <h1 style="margin:0;font-size:22px;color:#0f172a;">Daily Summary Report</h1>
+                    <h1 style="margin:0;font-size:22px;color:#0f172a;">Daily Downtime Report</h1>
                     <div style="margin-top:4px;font-size:13px;color:#475569;">
-                      Report Date: <strong>${escHtml(date)}</strong> (WIB) &middot; Midnight snapshot &amp; daily delay summary
+                      Report Date: <strong>${escHtml(date)}</strong> (WIB) &middot; TJ rule (ignition ON &amp; valid GPS, gap &gt; 5s)
                     </div>
                   </td>
                   <td align="right" style="vertical-align:middle;font-size:13px;">
@@ -451,67 +460,28 @@ function buildEmailHtml(payload, { inlineDataUri = false, isTest = false } = {})
               <!-- KPI Cards -->
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                 <tr>
-                  <td width="32%" style="background-color:#ffffff;border:1px solid #e2e8f0;border-top:3px solid #2563eb;border-radius:10px;padding:16px;vertical-align:top;">
-                    <div style="font-size:12px;color:#64748b;font-weight:600;">Total devices</div>
-                    <div style="font-size:28px;font-weight:700;color:#0f172a;margin:6px 0;">${regCount.toLocaleString()}</div>
-                    <div style="font-size:12px;color:#64748b;">${onlineCount.toLocaleString()} online &middot; ${warnCount.toLocaleString()} warning</div>
+                  <td width="24%" style="background-color:#ffffff;border:1px solid #e2e8f0;border-top:3px solid #2563eb;border-radius:10px;padding:14px;vertical-align:top;">
+                    <div style="font-size:11px;color:#64748b;font-weight:600;">Devices evaluated</div>
+                    <div style="font-size:24px;font-weight:700;color:#0f172a;margin:6px 0;">${devicesCount.toLocaleString()}</div>
+                    <div style="font-size:11px;color:#64748b;">${withDtCount.toLocaleString()} w/ downtime &middot; ${noDataCount.toLocaleString()} no data</div>
                   </td>
-                  <td width="16" style="width:16px;font-size:0;line-height:0;">&nbsp;</td>
-                  <td width="32%" style="background-color:#ffffff;border:1px solid #e2e8f0;border-top:3px solid ${offlineCount > 0 ? "#dc2626" : "#16a34a"};border-radius:10px;padding:16px;vertical-align:top;">
-                    <div style="font-size:12px;color:#64748b;font-weight:600;">Total offline</div>
-                    <div style="font-size:28px;font-weight:700;color:#0f172a;margin:6px 0;">${offlineCount.toLocaleString()}</div>
-                    <div style="font-size:12px;color:#64748b;">${pct(offlineCount, regCount)}% of total &middot; captured at 00:00</div>
+                  <td width="12" style="width:12px;font-size:0;line-height:0;">&nbsp;</td>
+                  <td width="24%" style="background-color:#ffffff;border:1px solid #e2e8f0;border-top:3px solid ${incidentsCount > 0 ? "#d97706" : "#16a34a"};border-radius:10px;padding:14px;vertical-align:top;">
+                    <div style="font-size:11px;color:#64748b;font-weight:600;">Total incidents</div>
+                    <div style="font-size:24px;font-weight:700;color:#0f172a;margin:6px 0;">${incidentsCount.toLocaleString()}</div>
+                    <div style="font-size:11px;color:#64748b;">gap &gt; 5s</div>
                   </td>
-                  <td width="16" style="width:16px;font-size:0;line-height:0;">&nbsp;</td>
-                  <td width="32%" style="background-color:#ffffff;border:1px solid #e2e8f0;border-top:3px solid #2563eb;border-radius:10px;padding:16px;vertical-align:top;">
-                    <div style="font-size:12px;color:#64748b;font-weight:600;">Total records</div>
-                    <div style="font-size:28px;font-weight:700;color:#0f172a;margin:6px 0;">${recordsCount.toLocaleString()}</div>
-                    <div style="font-size:12px;color:#64748b;">${shownCount.toLocaleString()} active devices on ${escHtml(date)}</div>
+                  <td width="12" style="width:12px;font-size:0;line-height:0;">&nbsp;</td>
+                  <td width="24%" style="background-color:#ffffff;border:1px solid #e2e8f0;border-top:3px solid ${totalSec > 0 ? "#dc2626" : "#16a34a"};border-radius:10px;padding:14px;vertical-align:top;">
+                    <div style="font-size:11px;color:#64748b;font-weight:600;">Total downtime</div>
+                    <div style="font-size:24px;font-weight:700;color:#0f172a;margin:6px 0;">${escHtml(formatKpiDuration(totalSec))}</div>
+                    <div style="font-size:11px;color:#64748b;">${totalSec.toLocaleString()} sec</div>
                   </td>
-                </tr>
-              </table>
-            </td>
-          </tr>
-          <tr><td height="16" style="height:16px;font-size:0;line-height:0;">&nbsp;</td></tr>
-          <tr>
-            <td>
-              <!-- Doughnut Charts -->
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
-                <tr>
-                  <td width="49%" style="background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;vertical-align:top;">
-                    <div style="font-size:14px;font-weight:700;color:#0f172a;margin-bottom:10px;">Staleness status distribution (captured at 00:00)</div>
-                    <img src="${imgSrc("stale-pie", images.stalePiePng)}" width="420" alt="Staleness status distribution" style="width:100%;max-width:440px;height:auto;display:block;" />
-                    <div style="font-size:12px;font-weight:700;color:#334155;margin:14px 0 6px;">Top 10 Offline devices (captured at 00:00)</div>
-                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;">
-                      <thead>
-                        <tr style="background:#f8fafc;">
-                          <th align="left" style="padding:6px 8px;border-bottom:1px solid #e2e8f0;font-size:11px;color:#64748b;">Device</th>
-                          <th align="left" style="padding:6px 8px;border-bottom:1px solid #e2e8f0;font-size:11px;color:#64748b;">Silent Duration</th>
-                          <th align="left" style="padding:6px 8px;border-bottom:1px solid #e2e8f0;font-size:11px;color:#64748b;">Status</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        ${topOfflineRows || `<tr><td colspan="3" style="padding:8px;font-size:12px;color:#64748b;text-align:center;">No offline devices</td></tr>`}
-                      </tbody>
-                    </table>
-                  </td>
-                  <td width="16" style="width:16px;font-size:0;line-height:0;">&nbsp;</td>
-                  <td width="49%" style="background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;vertical-align:top;">
-                    <div style="font-size:14px;font-weight:700;color:#0f172a;margin-bottom:10px;">Device distribution by average delay category</div>
-                    <img src="${imgSrc("delay-pie", images.delayPiePng)}" width="420" alt="Delay category distribution" style="width:100%;max-width:440px;height:auto;display:block;" />
-                    <div style="font-size:12px;font-weight:700;color:#334155;margin:14px 0 6px;">Top 10 Delay summary</div>
-                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;">
-                      <thead>
-                        <tr style="background:#f8fafc;">
-                          <th align="left" style="padding:6px 8px;border-bottom:1px solid #e2e8f0;font-size:11px;color:#64748b;">Device</th>
-                          <th align="left" style="padding:6px 8px;border-bottom:1px solid #e2e8f0;font-size:11px;color:#64748b;">Avg Delay</th>
-                          <th align="left" style="padding:6px 8px;border-bottom:1px solid #e2e8f0;font-size:11px;color:#64748b;">Max Delay</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        ${topDelayRows || `<tr><td colspan="3" style="padding:8px;font-size:12px;color:#64748b;text-align:center;">No delay records</td></tr>`}
-                      </tbody>
-                    </table>
+                  <td width="12" style="width:12px;font-size:0;line-height:0;">&nbsp;</td>
+                  <td width="24%" style="background-color:#ffffff;border:1px solid #e2e8f0;border-top:3px solid ${affectedMin > 0 ? "#d97706" : "#16a34a"};border-radius:10px;padding:14px;vertical-align:top;">
+                    <div style="font-size:11px;color:#64748b;font-weight:600;">Ingest gaps</div>
+                    <div style="font-size:24px;font-weight:700;color:#0f172a;margin:6px 0;">${affectedMin.toLocaleString()}m</div>
+                    <div style="font-size:11px;color:#64748b;">${o.serverDownMin || 0}m srv &middot; ${o.wsDownMin || 0}m WS &middot; ${o.vssSilentMin || 0}m VSS</div>
                   </td>
                 </tr>
               </table>
@@ -520,12 +490,28 @@ function buildEmailHtml(payload, { inlineDataUri = false, isTest = false } = {})
           <tr><td height="16" style="height:16px;font-size:0;line-height:0;">&nbsp;</td></tr>
           <tr>
             <td>
-              <!-- Monthly Stacked Bar Charts -->
+              <!-- Distribution + Top 10 -->
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                 <tr>
-                  <td style="background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;">
-                    <div style="font-size:14px;font-weight:700;color:#0f172a;margin-bottom:10px;">Daily staleness distribution (captured at 00:00)</div>
-                    <img src="${imgSrc("stale-bar", images.staleBarPng)}" width="888" alt="Daily staleness distribution" style="width:100%;height:auto;display:block;" />
+                  <td width="49%" style="background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;vertical-align:top;">
+                    <div style="font-size:14px;font-weight:700;color:#0f172a;margin-bottom:10px;">Downtime distribution (${escHtml(date)})</div>
+                    <img src="${imgSrc("dist-pie", images.distPiePng)}" width="420" alt="Downtime distribution" style="width:100%;max-width:440px;height:auto;display:block;" />
+                  </td>
+                  <td width="16" style="width:16px;font-size:0;line-height:0;">&nbsp;</td>
+                  <td width="49%" style="background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;vertical-align:top;">
+                    <div style="font-size:14px;font-weight:700;color:#0f172a;margin-bottom:8px;">Top 10 highest downtime devices</div>
+                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;">
+                      <thead>
+                        <tr style="background:#f8fafc;">
+                          <th align="left" style="padding:6px 8px;border-bottom:1px solid #e2e8f0;font-size:11px;color:#64748b;">Device</th>
+                          <th align="right" style="padding:6px 8px;border-bottom:1px solid #e2e8f0;font-size:11px;color:#64748b;">Incidents</th>
+                          <th align="right" style="padding:6px 8px;border-bottom:1px solid #e2e8f0;font-size:11px;color:#64748b;">Downtime</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${topDowntimeRows || `<tr><td colspan="3" style="padding:8px;font-size:12px;color:#64748b;text-align:center;">No downtime records</td></tr>`}
+                      </tbody>
+                    </table>
                   </td>
                 </tr>
               </table>
@@ -537,8 +523,21 @@ function buildEmailHtml(payload, { inlineDataUri = false, isTest = false } = {})
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                 <tr>
                   <td style="background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;">
-                    <div style="font-size:14px;font-weight:700;color:#0f172a;margin-bottom:10px;">Daily devices with average delay &gt; 5s</div>
-                    <img src="${imgSrc("delay-bar", images.delayBarPng)}" width="888" alt="Daily devices with average delay > 5s" style="width:100%;height:auto;display:block;" />
+                    <div style="font-size:14px;font-weight:700;color:#0f172a;margin-bottom:10px;">Hourly downtime (00:00 &ndash; 23:00 WIB)</div>
+                    <img src="${imgSrc("hourly-bar", images.hourlyBarPng)}" width="888" alt="Hourly downtime" style="width:100%;height:auto;display:block;" />
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr><td height="16" style="height:16px;font-size:0;line-height:0;">&nbsp;</td></tr>
+          <tr>
+            <td>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td style="background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;">
+                    <div style="font-size:14px;font-weight:700;color:#0f172a;margin-bottom:10px;">Daily downtime trend (${escHtml(month)})</div>
+                    <img src="${imgSrc("daily-trend", images.dailyTrendPng)}" width="888" alt="Daily downtime trend" style="width:100%;height:auto;display:block;" />
                   </td>
                 </tr>
               </table>
@@ -547,7 +546,7 @@ function buildEmailHtml(payload, { inlineDataUri = false, isTest = false } = {})
           <tr><td height="12" style="height:12px;font-size:0;line-height:0;">&nbsp;</td></tr>
           <tr>
             <td align="center" style="font-size:12px;color:#64748b;">
-              Attached: <strong>${escHtml(payload.excels.offlineFilename)}</strong> and <strong>${escHtml(payload.excels.delayFilename)}</strong>
+              Attached: <strong>${escHtml(payload.excels.downtimeFilename)}</strong>
             </td>
           </tr>
         </table>
@@ -626,7 +625,7 @@ async function sendDailySummaryEmail(
     const payload = await buildDailyEmailPayload(targetDate);
     const html = buildEmailHtml(payload, { inlineDataUri: false, isTest });
     const subjectPrefix = isTest ? "[TEST] " : "";
-    const subject = `${subjectPrefix}VSS Daily Summary Report - ${payload.date}`;
+    const subject = `${subjectPrefix}VSS Daily Downtime Report - ${payload.date}`;
 
     const ccRecipients = isTest ? EMAIL_TEST_CC : EMAIL_CC;
     const transporter = createTransporter();
@@ -638,32 +637,23 @@ async function sendDailySummaryEmail(
       html,
       attachments: [
         {
-          filename: "stale-pie.png",
-          content: payload.images.stalePiePng,
-          cid: "stale-pie",
+          filename: "dist-pie.png",
+          content: payload.images.distPiePng,
+          cid: "dist-pie",
         },
         {
-          filename: "delay-pie.png",
-          content: payload.images.delayPiePng,
-          cid: "delay-pie",
+          filename: "hourly-bar.png",
+          content: payload.images.hourlyBarPng,
+          cid: "hourly-bar",
         },
         {
-          filename: "stale-bar.png",
-          content: payload.images.staleBarPng,
-          cid: "stale-bar",
+          filename: "daily-trend.png",
+          content: payload.images.dailyTrendPng,
+          cid: "daily-trend",
         },
         {
-          filename: "delay-bar.png",
-          content: payload.images.delayBarPng,
-          cid: "delay-bar",
-        },
-        {
-          filename: payload.excels.offlineFilename,
-          content: payload.excels.offlineBuffer,
-        },
-        {
-          filename: payload.excels.delayFilename,
-          content: payload.excels.delayBuffer,
+          filename: payload.excels.downtimeFilename,
+          content: payload.excels.downtimeBuffer,
         },
       ],
     });
@@ -685,9 +675,10 @@ async function sendDailySummaryEmail(
   } catch (err) {
     if (claimedProdRow) {
       await writerPool
-        .query(`DELETE FROM daily_email_logs WHERE report_date = $1::date AND status = 'sending'`, [
-          targetDate,
-        ])
+        .query(
+          `DELETE FROM daily_email_logs WHERE report_date = $1::date AND status = 'sending'`,
+          [targetDate],
+        )
         .catch(() => {});
     }
     throw err;
@@ -696,7 +687,7 @@ async function sendDailySummaryEmail(
 
 function startDailyEmailScheduler() {
   if (!EMAIL_ENABLED) {
-    console.log("📧 [daily-email] Scheduler disabled (EMAIL_ENABLED != true)");
+    log.info("Scheduler disabled (EMAIL_ENABLED != true)");
     return;
   }
 
@@ -720,12 +711,12 @@ function startDailyEmailScheduler() {
       });
       if (!result.skipped) {
         if (EMAIL_TEST_MODE) lastTestSentDate = yesterday;
-        console.log(
-          `📧 [daily-email] Sent ${result.isTest ? "[TEST] " : ""}report for ${result.date} to ${result.recipients}`,
+        log.info(
+          `Sent ${result.isTest ? "[TEST] " : ""}report for ${result.date} to ${result.recipients}`,
         );
       }
     } catch (err) {
-      console.error("❌ [daily-email] Scheduled send failed:", err.message);
+      log.error("Scheduled send failed:", err.message);
     } finally {
       running = false;
     }
@@ -733,8 +724,8 @@ function startDailyEmailScheduler() {
 
   tick();
   setInterval(tick, EMAIL_CHECK_INTERVAL_MS);
-  console.log(
-    `📧 [daily-email] Scheduler active (${String(EMAIL_SEND_HOUR).padStart(2, "0")}:${String(EMAIL_SEND_MINUTE).padStart(2, "0")} WIB, testMode=${EMAIL_TEST_MODE})`,
+  log.info(
+    `Scheduler active (${String(EMAIL_SEND_HOUR).padStart(2, "0")}:${String(EMAIL_SEND_MINUTE).padStart(2, "0")} WIB, testMode=${EMAIL_TEST_MODE})`,
   );
 }
 

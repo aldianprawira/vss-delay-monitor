@@ -1,5 +1,8 @@
 const { Pool } = require("pg");
 const { DATABASE_URL } = require("./config");
+const { createLogger } = require("./logger");
+
+const log = createLogger("db");
 
 // Separate pools prevent heavy dashboard queries from starving real-time ingestion writes.
 const writerPool = new Pool({
@@ -21,7 +24,7 @@ for (const [poolName, pool] of [
   ["api", apiPool],
 ]) {
   pool.on("error", (err) => {
-    console.error(`❌ [pool ${poolName}] Idle connection error:`, err.message);
+    log.error(`[pool ${poolName}] Idle connection error:`, err.message);
   });
 }
 
