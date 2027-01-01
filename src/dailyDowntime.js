@@ -341,6 +341,7 @@ async function computeDailyDowntime(
 
       const incidentRes = await client.query(
         `SELECT
+           device_id,
            GREATEST(eff_prev_dtu, $1) AS start_dtu,
            dtu AS end_dtu,
            LEAST(
@@ -426,21 +427,35 @@ async function computeDailyDowntime(
     downtimeSec: 0,
     incidents: 0,
   }));
+  const hourlyDeviceMaps = Array.from({ length: 24 }, () => new Map());
+  const addHourlyDevice = (hour, devId, dtSec, incCount) => {
+    const m = hourlyDeviceMaps[hour];
+    const cur = m.get(devId);
+    if (cur) {
+      cur.downtimeSec += dtSec;
+      cur.incidents += incCount;
+    } else {
+      m.set(devId, { downtimeSec: dtSec, incidents: incCount });
+    }
+  };
   const dayStartMs = from.getTime();
   const HOUR_MS = 3600 * 1000;
 
   for (const inc of incidentRows || []) {
+    const devId = String(inc.device_id);
     const startMs = new Date(inc.start_dtu).getTime();
     const endMs = new Date(inc.end_dtu).getTime();
     const dtSec = Math.max(0, Number(inc.downtime_sec) || 0);
 
     const endHour = Math.min(23, Math.max(0, Math.floor((endMs - dayStartMs) / HOUR_MS)));
     hourlyBuckets[endHour].incidents += 1;
+    addHourlyDevice(endHour, devId, 0, 1);
 
     if (dtSec <= 0) continue;
     const spanMs = endMs - startMs;
     if (spanMs <= 0) {
       hourlyBuckets[endHour].downtimeSec += dtSec;
+      addHourlyDevice(endHour, devId, dtSec, 0);
       continue;
     }
 
@@ -450,15 +465,25 @@ async function computeDailyDowntime(
       const hEnd = hStart + HOUR_MS;
       const overlap = Math.min(endMs, hEnd) - Math.max(startMs, hStart);
       if (overlap > 0) {
-        hourlyBuckets[h].downtimeSec += dtSec * (overlap / spanMs);
+        const share = dtSec * (overlap / spanMs);
+        hourlyBuckets[h].downtimeSec += share;
+        addHourlyDevice(h, devId, share, 0);
       }
     }
   }
 
-  const hourly = hourlyBuckets.map((b) => ({
+  const hourly = hourlyBuckets.map((b, h) => ({
     hour: b.hour,
     downtimeSec: Math.round(b.downtimeSec),
     incidents: b.incidents,
+    devices: [...hourlyDeviceMaps[h].entries()]
+      .map(([deviceId, st]) => [
+        deviceId,
+        Math.round(st.downtimeSec),
+        st.incidents,
+      ])
+      .filter((entry) => entry[1] > 0 || entry[2] > 0)
+      .sort((a, b) => b[1] - a[1] || b[2] - a[2] || a[0].localeCompare(b[0])),
   }));
 
   const outages = await computeIngestOutages(from, to);

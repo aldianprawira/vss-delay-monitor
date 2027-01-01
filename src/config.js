@@ -4,7 +4,7 @@ const PROXY_URL = process.env.HTTPS_PROXY || process.env.https_proxy || "";
 const EXCLUDED_DEVICE_PREFIXES = (
   process.env.EXCLUDED_DEVICE_PREFIXES !== undefined
     ? process.env.EXCLUDED_DEVICE_PREFIXES
-    : "CC 201"
+    : "CC,BB"
 )
   .split(",")
   .map((s) => s.trim())

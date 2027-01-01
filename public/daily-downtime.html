@@ -148,6 +148,70 @@
         </div>
       </div>
 
+      <div id="hourlyDetail" class="card" style="display: none; margin-bottom: 16px">
+        <div class="toolbar" style="margin-bottom: 12px">
+          <div>
+            <h3 id="hourlyDetailTitle" style="margin: 0; font-size: 0.95rem"></h3>
+            <div id="hourlyDetailSub" style="font-size: 0.76rem; color: var(--muted); margin-top: 2px"></div>
+          </div>
+          <span class="spacer"></span>
+          <label for="hdQ" class="sr-only">Search affected devices by name or ID</label>
+          <input
+            id="hdQ"
+            type="search"
+            placeholder="Search by name or ID…"
+            style="min-width: 220px"
+          />
+          <span id="hdCount" class="pill"></span>
+          <button id="hdExport" type="button" class="btn-primary" disabled>
+            Export Excel
+          </button>
+          <button
+            type="button"
+            id="hourlyDetailClose"
+            class="btn-outline"
+            style="padding: 6px 12px; font-size: 0.82rem"
+          >
+            Close
+          </button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" class="sortable hd-sortable" data-hd-sort="deviceName">
+                  Device <span class="si"></span>
+                </th>
+                <th scope="col" class="sortable hd-sortable" data-hd-sort="deviceId">
+                  Device ID <span class="si"></span>
+                </th>
+                <th scope="col" class="sortable hd-sortable" data-hd-sort="incidents">
+                  Incidents <span class="si"></span>
+                </th>
+                <th scope="col" class="sortable hd-sortable" data-hd-sort="downtimeSec">
+                  Downtime <span class="si"></span>
+                </th>
+                <th scope="col"><span class="sr-only">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody id="hourlyDetailRows"></tbody>
+          </table>
+        </div>
+        <div class="pager">
+          <label for="hdPageSize">
+            Rows per page
+            <select id="hdPageSize">
+              <option value="50" selected>50</option>
+              <option value="100">100</option>
+              <option value="200">200</option>
+            </select>
+          </label>
+          <button id="hdPrev" type="button">‹ Previous</button>
+          <span id="hdPageInfo"></span>
+          <button id="hdNext" type="button">Next ›</button>
+        </div>
+      </div>
+
       <div class="card">
         <div class="toolbar" style="margin-bottom: 12px">
           <div class="dd-tabs" role="tablist" aria-label="Daily downtime view">
@@ -290,11 +354,211 @@
 
         const formatDowntime = formatSec;
 
-        const ddDetailHref = (id, name) =>
+        const ddDetailHref = (id, name, fromStr, toStr) =>
           detailHref(id, name, {
-            from: `${state.date} 00:00:00`,
-            to: `${state.date} 23:59:59`,
+            from: fromStr || `${state.date} 00:00:00`,
+            to: toStr || `${state.date} 23:59:59`,
           });
+
+        let selectedHour = null;
+        const hdState = {
+          all: [],
+          hasBreakdown: false,
+          q: "",
+          sort: "downtimeSec",
+          dir: "desc",
+          page: 0,
+          pageSize: 50,
+        };
+
+        function getHdFilteredSorted() {
+          const q = hdState.q.trim().toLowerCase();
+          const filtered = hdState.all.filter(
+            (d) =>
+              !q ||
+              (d.deviceName || "").toLowerCase().includes(q) ||
+              String(d.deviceId).toLowerCase().includes(q),
+          );
+          const mul = hdState.dir === "asc" ? 1 : -1;
+          const col = hdState.sort;
+          filtered.sort((a, b) => {
+            if (col === "downtimeSec" || col === "incidents") {
+              const av = Number(a[col]) || 0;
+              const bv = Number(b[col]) || 0;
+              return (av - bv) * mul || a.deviceId.localeCompare(b.deviceId);
+            }
+            const av = String(a[col] ?? "").toLowerCase();
+            const bv = String(b[col] ?? "").toLowerCase();
+            return av.localeCompare(bv) * mul || a.deviceId.localeCompare(b.deviceId);
+          });
+          return filtered;
+        }
+
+        function renderHourlyDetailTable() {
+          if (!hdState.hasBreakdown) {
+            $("#hdCount").textContent = "";
+            $("#hdExport").disabled = true;
+            $("#hdPageInfo").textContent = "";
+            $("#hdPrev").disabled = true;
+            $("#hdNext").disabled = true;
+            $("#hourlyDetailRows").innerHTML =
+              `<tr><td class="empty" colspan="5">Detailed per-hour device breakdown is not available in this older snapshot.</td></tr>`;
+            return;
+          }
+
+          document.querySelectorAll(".hd-sortable").forEach((th) => {
+            const si = th.querySelector(".si");
+            if (th.dataset.hdSort === hdState.sort) {
+              si.textContent = hdState.dir === "asc" ? "▲" : "▼";
+            } else {
+              si.textContent = "";
+            }
+          });
+
+          const list = getHdFilteredSorted();
+          const total = list.length;
+          const pages = Math.max(1, Math.ceil(total / hdState.pageSize));
+          if (hdState.page >= pages) hdState.page = pages - 1;
+          if (hdState.page < 0) hdState.page = 0;
+          const start = hdState.page * hdState.pageSize;
+          const slice = list.slice(start, start + hdState.pageSize);
+
+          $("#hdCount").textContent = `${total.toLocaleString()} devices`;
+          $("#hdExport").disabled = total === 0;
+          $("#hdPageInfo").textContent =
+            total === 0 ? "Page 0 of 0" : `Page ${hdState.page + 1} of ${pages}`;
+          $("#hdPrev").disabled = hdState.page <= 0;
+          $("#hdNext").disabled = hdState.page >= pages - 1;
+
+          $("#hourlyDetailRows").innerHTML =
+            slice
+              .map(
+                (d) => `<tr>
+                  <td>${esc(d.deviceName || "-")}</td>
+                  <td class="mono">${esc(d.deviceId)}</td>
+                  <td class="mono">${d.incidents.toLocaleString()}</td>
+                  <td class="mono"${d.downtimeSec > 0 ? ' style="color:var(--danger);font-weight:600"' : ""}>${formatDowntime(d.downtimeSec)}</td>
+                  <td><a class="btn-primary" href="${ddDetailHref(d.deviceId, d.deviceName)}">Details</a></td>
+                </tr>`,
+              )
+              .join("") ||
+            `<tr><td class="empty" colspan="5">${hdState.all.length === 0 ? "No device downtime recorded in this hour." : "No devices match the search criteria."}</td></tr>`;
+        }
+
+        function renderHourlyDetail(hour) {
+          const panel = $("#hourlyDetail");
+          if (hour === null || hour === undefined) {
+            selectedHour = null;
+            hdState.all = [];
+            hdState.hasBreakdown = false;
+            hdState.q = "";
+            hdState.page = 0;
+            const hdq = $("#hdQ");
+            if (hdq) hdq.value = "";
+            panel.style.display = "none";
+            return;
+          }
+          selectedHour = hour;
+          const row = currentHourly.find((h) => Number(h.hour) === Number(hour));
+          const hh = String(hour).padStart(2, "0");
+          const nextHh = String((hour + 1) % 24).padStart(2, "0");
+          $("#hourlyDetailTitle").textContent =
+            `Devices affected at ${hh}:00 – ${nextHh}:00 WIB (${state.date})`;
+
+          if (!row || !Array.isArray(row.devices)) {
+            hdState.all = [];
+            hdState.hasBreakdown = false;
+            $("#hourlyDetailSub").textContent = "";
+            renderHourlyDetailTable();
+            panel.style.display = "";
+            return;
+          }
+
+          const nameById = new Map(
+            state.all.map((d) => [String(d.deviceId), d.deviceName]),
+          );
+          hdState.hasBreakdown = true;
+          hdState.all = row.devices.map(([deviceId, downtimeSec, incidents]) => ({
+            deviceId: String(deviceId),
+            deviceName: nameById.get(String(deviceId)) || null,
+            downtimeSec: Number(downtimeSec) || 0,
+            incidents: Number(incidents) || 0,
+          }));
+          hdState.sort =
+            hourlyMetric === "incidents" ? "incidents" : "downtimeSec";
+          hdState.dir = "desc";
+          hdState.page = 0;
+
+          $("#hourlyDetailSub").textContent =
+            `${hdState.all.length.toLocaleString()} devices · ${formatDowntime(row.downtimeSec)} total · ${Number(row.incidents || 0).toLocaleString()} incidents`;
+
+          renderHourlyDetailTable();
+          panel.style.display = "";
+        }
+
+        $("#hdQ").addEventListener("input", (e) => {
+          hdState.q = e.target.value || "";
+          hdState.page = 0;
+          renderHourlyDetailTable();
+        });
+        $("#hdPageSize").addEventListener("change", (e) => {
+          hdState.pageSize = Number(e.target.value) || 50;
+          hdState.page = 0;
+          renderHourlyDetailTable();
+        });
+        $("#hdPrev").addEventListener("click", () => {
+          if (hdState.page > 0) {
+            hdState.page--;
+            renderHourlyDetailTable();
+          }
+        });
+        $("#hdNext").addEventListener("click", () => {
+          hdState.page++;
+          renderHourlyDetailTable();
+        });
+        document.querySelectorAll(".hd-sortable").forEach((th) => {
+          th.addEventListener("click", () => {
+            const col = th.dataset.hdSort;
+            if (hdState.sort === col) {
+              hdState.dir = hdState.dir === "asc" ? "desc" : "asc";
+            } else {
+              hdState.sort = col;
+              hdState.dir =
+                col === "downtimeSec" || col === "incidents" ? "desc" : "asc";
+            }
+            hdState.page = 0;
+            renderHourlyDetailTable();
+          });
+        });
+        $("#hdExport").addEventListener("click", () => {
+          if (selectedHour === null || !hdState.hasBreakdown) return;
+          const hh = String(selectedHour).padStart(2, "0");
+          const rows = getHdFilteredSorted().map((d) => ({
+            Device: d.deviceName || "-",
+            "Device ID": String(d.deviceId),
+            Incidents: Number(d.incidents || 0),
+            "Downtime (sec)": Number(d.downtimeSec || 0),
+            Downtime: formatDowntime(d.downtimeSec),
+          }));
+          exportToXlsx({
+            rows,
+            headers: [
+              "Device",
+              "Device ID",
+              "Incidents",
+              "Downtime (sec)",
+              "Downtime",
+            ],
+            colWidths: [28, 24, 14, 16, 18],
+            sheetName: `Hour ${hh}00`,
+            filename: `daily-downtime_${state.date}_${hh}00.xlsx`,
+          });
+        });
+
+        $("#hourlyDetailClose").addEventListener("click", () => {
+          renderHourlyDetail(null);
+          renderHourlyChart(currentHourly);
+        });
 
         const table = createTableController({
           state,
@@ -367,8 +631,11 @@
               downtimeSec: 0,
               incidents: 0,
             }));
+          } else if (hourly.some((h) => Array.isArray(h.devices))) {
+            noteEl.textContent = "Click any bar to inspect affected devices.";
           } else {
-            noteEl.textContent = "";
+            noteEl.textContent =
+              "Per-hour device drill-down is available on newly generated snapshots.";
           }
 
           const tokens = getThemeChartTokens();
@@ -380,6 +647,18 @@
           const niceY = isDt
             ? computeNiceTimeAxis(Math.max(0, ...values), 4)
             : null;
+          const bgColors = hourly.map((h) => {
+            const isSel = selectedHour !== null && Number(h.hour) === Number(selectedHour);
+            if (isDt) {
+              return isSel ? "rgba(185, 28, 28, 1)" : "rgba(220, 38, 38, 0.78)";
+            }
+            return isSel ? "rgba(180, 83, 9, 1)" : "rgba(217, 119, 6, 0.8)";
+          });
+
+          if (charts.hourlyChart) {
+            charts.hourlyChart.destroy();
+            delete charts.hourlyChart;
+          }
 
           upsertChart("hourlyChart", {
             type: "bar",
@@ -389,9 +668,7 @@
                 {
                   label: isDt ? "Downtime" : "Incidents",
                   data: values,
-                  backgroundColor: isDt
-                    ? "rgba(220, 38, 38, 0.8)"
-                    : "rgba(217, 119, 6, 0.82)",
+                  backgroundColor: bgColors,
                   borderRadius: 3,
                   maxBarThickness: 28,
                 },
@@ -400,6 +677,22 @@
             options: {
               responsive: true,
               maintainAspectRatio: false,
+              onHover(evt, elements) {
+                if (evt?.native?.target) {
+                  evt.native.target.style.cursor = elements.length
+                    ? "pointer"
+                    : "default";
+                }
+              },
+              onClick(_evt, elements) {
+                if (!elements.length) return;
+                const row = currentHourly[elements[0].index];
+                if (!row) return;
+                const nextHour =
+                  selectedHour === row.hour ? null : Number(row.hour);
+                renderHourlyDetail(nextHour);
+                renderHourlyChart(currentHourly);
+              },
               plugins: {
                 legend: { display: false },
                 tooltip: {
@@ -639,6 +932,7 @@
           errEl.style.display = "none";
           errEl.textContent = "";
           renderOutageBanner(null);
+          renderHourlyDetail(null);
 
           const selected = dateInput.value || getYesterdayWib();
           state.date = selected;
