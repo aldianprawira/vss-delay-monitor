@@ -230,16 +230,23 @@
       const isOn = (v) => v === 1 || v === "1";
       const isOff = (v) => v === 0 || v === "0";
 
-      // Mirror src/dailyDowntime.js exactly: ORDER BY dtu ASC, received_at ASC, LAG only over has_location = 1 rows,
-      // and count gap > 5s only when prev_ignition = 1 AND curr_ignition = 1.
-      function analyzeHistory(rows) {
+      // Mirror src/dailyDowntime.js exactly: ORDER BY dtu ASC, received_at ASC, reset session on any
+      // non-ON row (even when has_location = 0), stitch from prevPoint (clamped to winFromMs), and
+      // count gap > 5s only when prev_ignition = 1 AND curr_ignition = 1.
+      function analyzeHistory(rows, prevPoint = null, winFromMs = null) {
         const sortedRows = [...rows].sort((a, b) => {
           const dtuDiff = new Date(a.dtu).getTime() - new Date(b.dtu).getTime();
           if (dtuDiff !== 0) return dtuDiff;
           return new Date(a.received_at).getTime() - new Date(b.received_at).getTime();
         });
 
-        let prevValid = null;
+        let prevValid =
+          prevPoint && prevPoint.dtu && isOn(prevPoint.ignition)
+            ? {
+                dtuMs: new Date(prevPoint.dtu).getTime(),
+                ignition: prevPoint.ignition,
+              }
+            : null;
         let totalDowntimeSec = 0;
         let maxGapSec = 0;
         let validLocCount = 0;
@@ -269,14 +276,22 @@
           } else if (hasLoc) {
             if (prevValid && isOn(prevValid.ignition)) {
               const rawGap = (dtuMs - prevValid.dtuMs) / 1000;
+              const clampedFromMs =
+                winFromMs !== null
+                  ? Math.max(prevValid.dtuMs, winFromMs)
+                  : prevValid.dtuMs;
+              const clampedSpanSec = Math.max(0, (dtuMs - clampedFromMs) / 1000);
               gapSec = rawGap;
-              downtimeSec = Math.max(0, rawGap - TJ_INTERVAL_SEC);
+              downtimeSec = Math.min(
+                clampedSpanSec,
+                Math.max(0, rawGap - TJ_INTERVAL_SEC),
+              );
               isIncident = rawGap > TJ_INTERVAL_SEC;
-              if (rawGap > maxGapSec) maxGapSec = rawGap;
+              if (downtimeSec > maxGapSec) maxGapSec = downtimeSec;
               totalDowntimeSec += downtimeSec;
 
               if (isIncident) {
-                fromDtuMs = prevValid.dtuMs;
+                fromDtuMs = clampedFromMs;
                 incidents.push({
                   fromDtuMs,
                   toDtuMs: dtuMs,
@@ -685,10 +700,16 @@
         refresh = poll(async () => {
           const qs = picker.toQueryString();
           const win = picker.getWindow();
-          const [devState, history] = await Promise.all([
+          const [devState, historyPayload] = await Promise.all([
             api(`/api/devices/${idPath}/state`),
-            api(`/api/devices/${idPath}/history?${qs}`),
+            api(`/api/devices/${idPath}/history?${qs}&includePrev=1`),
           ]);
+          const history = Array.isArray(historyPayload)
+            ? historyPayload
+            : historyPayload?.rows || [];
+          const prevPoint = Array.isArray(historyPayload)
+            ? null
+            : historyPayload?.prevPoint || null;
 
           if (devState?.device_name) {
             $(".topbar h1").textContent = devState.device_name;
@@ -696,7 +717,11 @@
           }
           renderLiveStatus(devState);
 
-          const { events, incidents, summary } = analyzeHistory(history);
+          const { events, incidents, summary } = analyzeHistory(
+            history,
+            prevPoint,
+            win.fromMs,
+          );
           enrichedEvents = events;
           incidentRows = incidents;
 

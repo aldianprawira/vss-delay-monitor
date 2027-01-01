@@ -215,7 +215,55 @@ router.get(
        ORDER BY dtu ASC, received_at ASC`,
       [req.params.id, from, to],
     );
-    res.json(rows);
+
+    if (req.query.includePrev !== "1") {
+      return res.json(rows);
+    }
+
+    // Mirror src/dailyDowntime.js cross-day stitching by fetching the last known point before `from`.
+    let prevPoint = null;
+    const prevDateStr = dayjs(from)
+      .tz(DEVICE_TZ)
+      .subtract(1, "day")
+      .format("YYYY-MM-DD");
+    const isStartOfWibDay =
+      dayjs(from).tz(DEVICE_TZ).format("HH:mm:ss") === "00:00:00";
+
+    if (isStartOfWibDay) {
+      const tailRes = await apiPool
+        .query(
+          `SELECT last_dtu AS dtu, last_ignition AS ignition
+           FROM device_downtime_daily_tail
+           WHERE summary_date = $1::date
+             AND device_id = $2
+           LIMIT 1`,
+          [prevDateStr, req.params.id],
+        )
+        .catch(() => ({ rows: [] }));
+      if (tailRes.rows.length > 0 && tailRes.rows[0].dtu) {
+        prevPoint = tailRes.rows[0];
+      }
+    }
+
+    if (!prevPoint) {
+      const fallbackRes = await apiPool.query(
+        `SELECT dtu, ignition
+         FROM device_delay_history
+         WHERE device_id = $1
+           AND dtu < $2
+           AND dtu >= $2::timestamptz - interval '7 days'
+           AND received_at >= $2::timestamptz - interval '8 days'
+           AND received_at <  $2::timestamptz + interval '1 day'
+         ORDER BY dtu DESC, received_at DESC
+         LIMIT 1`,
+        [req.params.id, from],
+      );
+      if (fallbackRes.rows.length > 0) {
+        prevPoint = fallbackRes.rows[0];
+      }
+    }
+
+    res.json({ rows, prevPoint });
   }),
 );
 
