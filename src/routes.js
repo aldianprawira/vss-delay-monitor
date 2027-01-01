@@ -10,6 +10,7 @@ const {
   DEVICE_TZ,
   HEALTH_DATA_STALE_MS,
   MAX_BUFFER_RECORDS,
+  isExcludedDeviceName,
 } = require("./config");
 const {
   apiPool,
@@ -168,10 +169,13 @@ router.get(
                    last_dtu DESC
         `)
         .then(({ rows }) => {
-          rows.sort((a, b) => Number(b.delay_ms) - Number(a.delay_ms));
-          devicesCache = rows;
+          const filtered = rows.filter(
+            (r) => !isExcludedDeviceName(r.device_name),
+          );
+          filtered.sort((a, b) => Number(b.delay_ms) - Number(a.delay_ms));
+          devicesCache = filtered;
           devicesCacheAt = Date.now();
-          return rows;
+          return filtered;
         })
         .finally(() => {
           devicesInFlight = null;

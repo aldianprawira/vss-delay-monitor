@@ -1,4 +1,7 @@
-const { ROLLUP_MINUTE_RETENTION_DAYS } = require("./config");
+const {
+  ROLLUP_MINUTE_RETENTION_DAYS,
+  EXCLUDED_DEVICE_LIKE_PATTERNS,
+} = require("./config");
 const { apiPool, writerPool } = require("./db");
 const { createLogger } = require("./logger");
 
@@ -38,6 +41,8 @@ async function captureFleetSnapshot() {
            ignition,
            has_location
          FROM device_latest_state
+         WHERE cardinality($2::text[]) = 0
+            OR NOT (COALESCE(device_name, '') ILIKE ANY($2::text[]))
          ORDER BY COALESCE(device_name, device_id),
                   last_received DESC,
                   last_dtu DESC
@@ -69,7 +74,7 @@ async function captureFleetSnapshot() {
          ign_off       = EXCLUDED.ign_off,
          loc_valid     = EXCLUDED.loc_valid,
          loc_invalid   = EXCLUDED.loc_invalid`,
-      [bucketStart],
+      [bucketStart, EXCLUDED_DEVICE_LIKE_PATTERNS],
     );
   } catch (err) {
     log.error("Failed to capture fleet snapshot:", err.message);

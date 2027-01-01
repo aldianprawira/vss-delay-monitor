@@ -1,6 +1,23 @@
 require("dotenv").config();
 
 const PROXY_URL = process.env.HTTPS_PROXY || process.env.https_proxy || "";
+const EXCLUDED_DEVICE_PREFIXES = (
+  process.env.EXCLUDED_DEVICE_PREFIXES !== undefined
+    ? process.env.EXCLUDED_DEVICE_PREFIXES
+    : "CC 201"
+)
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+const EXCLUDED_DEVICE_LIKE_PATTERNS = EXCLUDED_DEVICE_PREFIXES.map(
+  (p) => `${p}%`,
+);
+
+function isExcludedDeviceName(name) {
+  if (!name || EXCLUDED_DEVICE_PREFIXES.length === 0) return false;
+  const lower = String(name).toLowerCase();
+  return EXCLUDED_DEVICE_PREFIXES.some((p) => lower.startsWith(p.toLowerCase()));
+}
 
 module.exports = {
   PORT: process.env.PORT || 3000,
@@ -53,6 +70,9 @@ module.exports = {
   MAINTENANCE_RETRY_MS: 5 * 60 * 1000,
 
   SUMMARY_TIMEOUT_MS: 60000,
+  EXCLUDED_DEVICE_PREFIXES,
+  EXCLUDED_DEVICE_LIKE_PATTERNS,
+  isExcludedDeviceName,
 
   EMAIL_ENABLED: process.env.EMAIL_ENABLED === "true",
   EMAIL_TEST_MODE: process.env.EMAIL_TEST_MODE !== "false",

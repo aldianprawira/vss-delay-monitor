@@ -388,6 +388,11 @@
             ? computeNiceTimeAxis(Math.max(0, ...values), 4)
             : null;
 
+          if (charts.dailyTrend) {
+            charts.dailyTrend.destroy();
+            delete charts.dailyTrend;
+          }
+
           upsertChart("dailyTrend", {
             type: "bar",
             data: {
@@ -413,7 +418,7 @@
               maintainAspectRatio: false,
               onClick(_evt, elements) {
                 if (!elements.length) return;
-                const row = daily[elements[0].index];
+                const row = (currentData?.daily || [])[elements[0].index];
                 if (row?.date) {
                   location.href = `/daily-downtime.html?date=${encodeURIComponent(row.date)}`;
                 }
@@ -423,13 +428,15 @@
                 tooltip: {
                   callbacks: {
                     title(items) {
-                      const row = daily[items[0]?.dataIndex ?? 0];
+                      const row = (currentData?.daily || [])[
+                        items[0]?.dataIndex ?? 0
+                      ];
                       return row
                         ? `${row.date}${row.captured ? "" : " (no snapshot)"}`
                         : "";
                     },
                     label(ctx) {
-                      const row = daily[ctx.dataIndex];
+                      const row = (currentData?.daily || [])[ctx.dataIndex];
                       if (!row?.captured) return " No snapshot yet";
                       return trendMetric === "downtime"
                         ? ` Downtime: ${formatSec(ctx.parsed.y)}`

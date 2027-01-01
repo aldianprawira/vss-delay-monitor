@@ -9,6 +9,7 @@ const {
   DEVICE_TZ,
   HISTORY_RETENTION_DAYS,
   SUMMARY_TIMEOUT_MS,
+  EXCLUDED_DEVICE_LIKE_PATTERNS,
 } = require("./config");
 const { apiPool, writerPool, withTransaction } = require("./db");
 const { createLogger } = require("./logger");
@@ -232,8 +233,12 @@ async function computeDailyDowntime(
            AND dtu <  $2
            -- Keep received_at bounded around the target day so PostgreSQL prunes irrelevant partitions.
            AND received_at >= $1::timestamptz - interval '1 hour'
-           AND received_at <  $2::timestamptz + interval '1 day'`,
-        [from, to],
+           AND received_at <  $2::timestamptz + interval '1 day'
+           AND (
+             cardinality($3::text[]) = 0
+             OR NOT (COALESCE(device_name, '') ILIKE ANY($3::text[]))
+           )`,
+        [from, to, EXCLUDED_DEVICE_LIKE_PATTERNS],
       );
 
       await client.query(
@@ -359,9 +364,12 @@ async function computeDailyDowntime(
            ignition,
            has_location
          FROM device_latest_state
+         WHERE cardinality($1::text[]) = 0
+            OR NOT (COALESCE(device_name, '') ILIKE ANY($1::text[]))
          ORDER BY COALESCE(device_name, device_id),
                   last_received DESC,
                   last_dtu DESC`,
+        [EXCLUDED_DEVICE_LIKE_PATTERNS],
       );
 
       return {
